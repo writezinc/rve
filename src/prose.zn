@@ -1,0 +1,663 @@
+# Paragraphs for a stage: text that wraps, with parts in another weight, slant,
+# size or family, and with a caret and marks. Pango lays a paragraph out, and
+# every row of it is drawn once and kept. Sizes and places are real pixels here.
+use './label.zn' as label
+
+link 'pangocairo-1.0'
+link 'pango-1.0'
+link 'gobject-2.0'
+link 'glib-2.0'
+link 'cairo'
+
+extern fn cairo_image_surface_create [int format, int width, int height] ptr char
+extern fn cairo_surface_status [ptr char surface] int
+extern fn cairo_surface_destroy [ptr char surface] int
+extern fn cairo_create [ptr char surface] ptr char
+extern fn cairo_destroy [ptr char ctx] int
+extern fn cairo_move_to [ptr char ctx, float x, float y] int
+extern fn cairo_set_source_rgb [ptr char ctx, float r, float g, float b] int
+extern fn cairo_set_source_rgba [ptr char ctx, float r, float g, float b, float a] int
+extern fn cairo_get_source [ptr char ctx] ptr char
+extern fn cairo_pattern_get_rgba [ptr char pattern, ptr float r, ptr float g, ptr float b, ptr float a] int
+extern fn cairo_new_path [ptr char ctx] int
+extern fn cairo_fill [ptr char ctx] int
+extern fn cairo_save [ptr char ctx] int
+extern fn cairo_restore [ptr char ctx] int
+extern fn cairo_translate [ptr char ctx, float x, float y] int
+extern fn cairo_scale [ptr char ctx, float x, float y] int
+extern fn pango_layout_new [ptr char pango_ctx] ptr char
+extern fn pango_cairo_show_layout_line [ptr char ctx, ptr char line] int
+extern fn pango_cairo_layout_line_path [ptr char ctx, ptr char line] int
+extern fn pango_font_description_new [] ptr char
+extern fn pango_font_description_free [ptr char desc] int
+extern fn pango_font_description_set_family [ptr char desc, str family] int
+extern fn pango_font_description_set_absolute_size [ptr char desc, float size] int
+extern fn pango_font_description_set_weight [ptr char desc, int weight] int
+extern fn pango_layout_set_font_description [ptr char layout, ptr char desc] int
+extern fn pango_layout_set_text [ptr char layout, str label, int length] int
+extern fn pango_layout_context_changed [ptr char layout] int
+extern fn pango_layout_get_text [ptr char layout] str
+extern fn pango_layout_set_width [ptr char layout, int width] int
+extern fn pango_layout_set_wrap [ptr char layout, int mode] int
+extern fn pango_layout_set_attributes [ptr char layout, ptr char list] int
+extern fn pango_layout_get_iter [ptr char layout] ptr char
+extern fn pango_layout_iter_free [ptr char iter] int
+extern fn pango_layout_iter_next_line [ptr char iter] int
+extern fn pango_layout_iter_get_baseline [ptr char iter] int
+extern fn pango_layout_iter_get_line_readonly [ptr char iter] ptr char
+extern fn pango_layout_iter_get_line_extents [ptr char iter, ptr int ink, ptr int logical] int
+extern fn pango_layout_get_line_readonly [ptr char layout, int line] ptr char
+extern fn pango_layout_line_get_start_index [ptr char line] int
+extern fn pango_layout_line_get_length [ptr char line] int
+extern fn pango_layout_line_get_extents [ptr char line, ptr int ink, ptr int logical] int
+extern fn pango_layout_line_get_x_ranges [ptr char line, int start, int end, ptr ptr int ranges, ptr int count] int
+extern fn pango_layout_index_to_line_x [ptr char layout, int index, int trailing, ptr int line, ptr int x] int
+extern fn pango_layout_line_x_to_index [ptr char line, int x, ptr int index, ptr int trailing] int
+extern fn pango_context_get_metrics [ptr char pango_ctx, ptr char desc, ptr char language] ptr char
+extern fn pango_font_metrics_get_ascent [ptr char metrics] int
+extern fn pango_font_metrics_get_descent [ptr char metrics] int
+extern fn pango_font_metrics_unref [ptr char metrics] int
+extern fn pango_layout_get_log_attrs_readonly [ptr char layout, ptr int count] ptr int
+extern fn pango_get_log_attrs [str text, int length, int level, ptr char language, ptr int attrs, int count] int
+extern fn pango_language_get_default [] ptr char
+extern fn pango_attr_list_new [] ptr char
+extern fn pango_attr_list_insert [ptr char list, ptr int attribute] int
+extern fn pango_attr_list_unref [ptr char list] int
+extern fn pango_attr_weight_new [int weight] ptr int
+extern fn pango_attr_style_new [int style] ptr int
+extern fn pango_attr_family_new [str family] ptr int
+extern fn pango_attr_size_new_absolute [int size] ptr int
+extern fn pango_attr_letter_spacing_new [int spacing] ptr int
+extern fn g_object_unref [ptr char object] int
+extern fn g_utf8_validate [str text, long length, ptr char end] int
+extern fn g_free [ptr int memory] int
+
+pub struct Row [
+    pub int start
+    pub int end
+    # In 1/1024 of a pixel, from the top left of the paragraph.
+    pub int left
+    pub int right
+    pub int top
+    pub int height
+    pub int base
+    # The drawn part, seen from the start of the row on the baseline.
+    pub int x
+    pub int y
+    pub int w
+    pub int h
+    pub ptr int mask
+    pub bool drawn
+    pub bool colored
+    pub int id
+    int seen
+]
+
+pub struct Prose [
+    bool used
+    ptr char layout
+    ptr char font
+    ptr char list
+    bool laid
+    pub ptr Row rows
+    int room
+    pub int count
+    pub int height
+    pub int width
+    int length
+    # The height of every row and where the letters stand in it, or zero.
+    int line
+    int base
+    # Some of it is not in the plain weight.
+    bool heavy
+    # Pango holds its letters in place, which takes far more than the words.
+    bool warm
+    int seen
+]
+
+pub ptr Prose all = null
+int room = 0
+int count = 1
+int next_id = 1
+int now = 1
+int held = 0
+int most_held = 1500000
+int warm_count = 0
+int most_warm = 48
+
+ptr int box = null
+ptr int one = null
+ptr int two = null
+ptr ptr int spans = null
+
+# Pictures of rows a written down frame may still point to.
+ptr ptr int gone = null
+int gone_room = 0
+int gone_count = 0
+
+fn ready [] bool [
+    if [box] [ = true ]
+    box = sys.alloc 4
+    one = sys.alloc 1
+    two = sys.alloc 1
+    spans = sys.alloc 1
+    if [spans] [ spans[0] = null ]
+    = box and one and two and spans
+]
+
+fn valid [int p] bool [
+    if [p lt 1 or p ge count] [ = false ]
+    = all[p].used
+]
+
+fn let_go [ptr int mask] int [
+    if [gone_count eq gone_room] [
+        int bigger = gone_room mul 2 add 64
+        ptr ptr int moved = null
+        if [gone] [ moved = sys.realloc gone, bigger ]
+        else [ moved = sys.alloc bigger ]
+        # Without memory for the list the picture is only lost.
+        if [not moved] [ = 0 ]
+        gone = moved
+        gone_room = bigger
+    ]
+    gone[gone_count] = mask
+    gone_count = gone_count add 1
+    = 1
+]
+
+fn blank [int p, int r] int [
+    if [all[p].rows[r].mask] [
+        let_go all[p].rows[r].mask
+        held = held sub [all[p].rows[r].w mul all[p].rows[r].h]
+    ]
+    all[p].rows[r].mask = null
+    all[p].rows[r].drawn = false
+    = 0
+]
+
+# About to ask pango about this paragraph. It places the letters again if it has
+# to, always in the same way.
+fn warm [int p] int [
+    all[p].seen = now
+    if [all[p].warm] [ = 0 ]
+    all[p].warm = true
+    warm_count = warm_count add 1
+    = 1
+]
+fn cool [int p] int [
+    if [not all[p].warm] [ = 0 ]
+    all[p].warm = false
+    warm_count = warm_count sub 1
+    = pango_layout_context_changed all[p].layout
+]
+
+fn drop_rows [int p] int [
+    int r = 0
+    while [r lt all[p].count] [
+        blank p, r
+        r = r add 1
+    ]
+    all[p].count = 0
+    all[p].laid = false
+    = 0
+]
+
+pub fn free [int p] int [
+    if [not valid p] [ = 0 ]
+    drop_rows p
+    if [all[p].warm] [ warm_count = warm_count sub 1 ]
+    if [all[p].rows] [ sys.free all[p].rows ]
+    if [all[p].list] [ pango_attr_list_unref all[p].list ]
+    pango_font_description_free all[p].font
+    g_object_unref all[p].layout
+    all[p].used = false
+    = 1
+]
+
+pub fn close [] int [
+    int p = 1
+    while [p lt count] [
+        free p
+        p = p add 1
+    ]
+    sweep []
+    if [all] [ sys.free all ]
+    if [gone] [ sys.free gone ]
+    if [box] [
+        sys.free box
+        sys.free one
+        sys.free two
+        if [spans[0]] [ g_free spans[0] ]
+        sys.free spans
+    ]
+    all = null
+    gone = null
+    box = null
+    one = null
+    two = null
+    spans = null
+    room = 0
+    count = 1
+    gone_room = 0
+    held = 0
+    warm_count = 0
+    = 0
+]
+
+# A handle for a paragraph, zero without memory.
+pub fn new [] int [
+    if [not ready []] [ = 0 ]
+    ptr char context = label.letters []
+    if [not context] [ = 0 ]
+    int p = 1
+    while [p lt count] [
+        if [not all[p].used] [ break ]
+        p = p add 1
+    ]
+    if [p ge room] [
+        int bigger = room mul 2 add 64
+        ptr Prose moved = null
+        if [all] [ moved = sys.realloc all, bigger ]
+        else [ moved = sys.alloc bigger ]
+        if [not moved] [ = 0 ]
+        all = moved
+        room = bigger
+    ]
+    if [p ge count] [ count = p add 1 ]
+    ptr char layout = pango_layout_new context
+    # Between words, and inside of a word that is wider than the row.
+    pango_layout_set_wrap layout, 2
+    all[p] = Prose [true, layout, [pango_font_description_new []], null, false, null, 0, 0, 0, 0, 0, 0, 0, false, false, 0]
+    = p
+]
+
+# Text in one style. Without a family it is that of the stage. Spacing is added between letters, and line is the height of
+# a row; zero leaves both to the font. A width of zero never wraps.
+pub fn text [int p, str words, str family, float size, int weight, float spacing, float line, float width] int [
+    if [not valid p or not words] [ = 0 ]
+    drop_rows p
+    if [all[p].list] [ pango_attr_list_unref all[p].list ]
+    all[p].list = pango_attr_list_new []
+    if [not [size gt 0.5]] [ size = 0.5 ]
+    if [size gt 1000.0] [ size = 1000.0 ]
+    if [not family] [ family = label.family_name [] ]
+    pango_font_description_set_family all[p].font, family
+    pango_font_description_set_absolute_size all[p].font, [size mul 1024.0]
+    pango_font_description_set_weight all[p].font, weight
+    all[p].heavy = weight ne 400
+    pango_layout_set_font_description all[p].layout, all[p].font
+    int n = str.len words
+    if [[g_utf8_validate words, n, null] band 1 eq 0] [
+        words = ''
+        n = 0
+    ]
+    all[p].length = n
+    pango_layout_set_text all[p].layout, words, n
+    if [spacing gt 0.0 or spacing lt 0.0] [ insert p, [pango_attr_letter_spacing_new [thousandths spacing]], 0, n ]
+    all[p].line = 0
+    if [line gt 0.0] [
+        measure all[p].font, size
+        all[p].line = thousandths line
+        all[p].base = [all[p].line sub high sub deep] div 2 add high
+    ]
+    = wide p, width
+]
+
+# How far the letters of a font reach above and below their line. Other fonts
+# that help out in the same row do not change its height.
+int high = 0
+int deep = 0
+fn measure [ptr char font, float size] int [
+    high = thousandths [size mul 0.97]
+    deep = thousandths [size mul 0.24]
+    ptr char metrics = pango_context_get_metrics [label.letters []], font, null
+    if [not metrics] [ = 0 ]
+    high = pango_font_metrics_get_ascent metrics
+    deep = pango_font_metrics_get_descent metrics
+    = pango_font_metrics_unref metrics
+]
+
+fn thousandths [float v] int [
+    if [v lt 0.0] [ = 0 sub [[0.5 sub v mul 1024.0] as int] ]
+    = [v mul 1024.0 add 0.5] as int
+]
+
+fn insert [int p, ptr int attribute, int from, int to] int [
+    attribute[2] = from
+    attribute[3] = to
+    = pango_attr_list_insert all[p].list, attribute
+]
+
+pub fn wide [int p, float width] int [
+    if [not valid p] [ = 0 ]
+    drop_rows p
+    int w = 0 sub 1
+    if [width gt 0.0] [ w = thousandths width ]
+    = pango_layout_set_width all[p].layout, w
+]
+
+# Parts of the text in another weight, leaning, or in another family and size.
+pub fn weigh [int p, int from, int to, int weight] int [
+    if [not valid p] [ = 0 ]
+    all[p].laid = false
+    all[p].heavy = true
+    = insert p, [pango_attr_weight_new weight], from, to
+]
+pub fn lean [int p, int from, int to] int [
+    if [not valid p] [ = 0 ]
+    all[p].laid = false
+    = insert p, [pango_attr_style_new 2], from, to
+]
+pub fn face [int p, int from, int to, str family, float size] int [
+    if [not valid p] [ = 0 ]
+    all[p].laid = false
+    if [family] [ insert p, [pango_attr_family_new family], from, to ]
+    if [size gt 0.0] [ insert p, [pango_attr_size_new_absolute [thousandths size]], from, to ]
+    = 1
+]
+
+# Break the text into rows.
+pub fn lay [int p] bool [
+    if [not valid p] [ = false ]
+    if [all[p].laid] [ = true ]
+    drop_rows p
+    all[p].laid = true
+    pango_layout_set_attributes all[p].layout, all[p].list
+    warm p
+    ptr char iter = pango_layout_get_iter all[p].layout
+    bool more = true
+    int width = 0
+    int bottom = 0
+    while [more] [
+        int r = all[p].count
+        if [r eq all[p].room] [
+            int bigger = r mul 2 add 4
+            ptr Row moved = null
+            if [all[p].rows] [ moved = sys.realloc all[p].rows, bigger ]
+            else [ moved = sys.alloc bigger ]
+            if [not moved] [ break ]
+            all[p].rows = moved
+            all[p].room = bigger
+        ]
+        ptr char line = pango_layout_iter_get_line_readonly iter
+        pango_layout_iter_get_line_extents iter, null, box
+        int start = pango_layout_line_get_start_index line
+        int end = start add pango_layout_line_get_length line
+        int base = pango_layout_iter_get_baseline iter
+        if [all[p].line gt 0] [
+            box[1] = r mul all[p].line
+            box[3] = all[p].line
+            base = box[1] add all[p].base
+        ]
+        all[p].rows[r] = Row [start, end, box[0], [box[0] add box[2]], box[1], box[3], base, 0, 0, 0, 0, null, false, false, next_id, 0]
+        next_id = next_id add 1
+        all[p].count = r add 1
+        if [box[0] add box[2] gt width] [ width = box[0] add box[2] ]
+        bottom = box[1] add box[3]
+        more = [[pango_layout_iter_next_line iter] band 1] ne 0
+    ]
+    pango_layout_iter_free iter
+    # A long text is measured whole, and only what shows is kept in place.
+    if [warm_count gt most_warm] [ cool p ]
+    all[p].width = width
+    all[p].height = bottom
+    = all[p].count gt 0
+]
+
+# The row with this byte. One where the text wraps belongs to the later row.
+pub fn row_of [int p, int byte] int [
+    if [not lay p] [ = 0 ]
+    int r = all[p].count sub 1
+    while [r gt 0 and all[p].rows[r].start gt byte] [ r = r sub 1 ]
+    = r
+]
+
+# From the left of the paragraph to the caret before this byte.
+pub fn caret [int p, int byte] int [
+    if [not lay p] [ = 0 ]
+    if [byte lt 0] [ byte = 0 ]
+    if [byte gt all[p].length] [ byte = all[p].length ]
+    warm p
+    pango_layout_index_to_line_x all[p].layout, byte, 0, one, two
+    int r = one[0]
+    if [r lt 0 or r ge all[p].count] [ = two[0] ]
+    = all[p].rows[r].left add two[0]
+]
+
+# The byte nearest to a place.
+pub fn at [int p, int x, int y] int [
+    if [not lay p] [ = 0 ]
+    int r = all[p].count sub 1
+    while [r gt 0 and all[p].rows[r].top gt y] [ r = r sub 1 ]
+    warm p
+    pango_layout_line_x_to_index [pango_layout_get_line_readonly all[p].layout, r], [x sub all[p].rows[r].left], one, two
+    int byte = one[0]
+    int more = two[0]
+    str words = pango_layout_get_text all[p].layout
+    while [more gt 0 and byte lt all[p].length] [
+        byte = byte add 1
+        while [byte lt all[p].length and [[str.at words, byte] band 192] eq 128] [ byte = byte add 1 ]
+        more = more sub 1
+    ]
+    # Behind the last letter of a wrapped row the caret would jump to the next.
+    bool wrapped = false
+    if [byte gt 0 and r lt [all[p].count sub 1]] [ wrapped = byte ge all[p].rows[r add 1].start and byte eq all[p].rows[r].end ]
+    if [wrapped] [
+        byte = byte sub 1
+        while [byte gt 0 and [[str.at words, byte] band 192] eq 128] [ byte = byte sub 1 ]
+    ]
+    = byte
+]
+
+# The parts of a row between two bytes. Returns how many; `from` and `to` tell
+# where each of them is.
+pub fn ranges [int p, int r, int start, int end] int [
+    if [not lay p] [ = 0 ]
+    if [r lt 0 or r ge all[p].count] [ = 0 ]
+    if [spans[0]] [ g_free spans[0] ]
+    spans[0] = null
+    warm p
+    ptr char line = pango_layout_get_line_readonly all[p].layout, r
+    pango_layout_line_get_x_ranges line, start, end, spans, one
+    # A row that goes on in the next one would be marked to its far end.
+    int i = 0
+    while [i lt one[0] mul 2] [
+        if [spans[0][i] gt all[p].rows[r].right] [ spans[0][i] = all[p].rows[r].right ]
+        i = i add 1
+    ]
+    = one[0]
+]
+pub fn from [int i] int [ = spans[0][i mul 2] ]
+pub fn to [int i] int [ = spans[0][i mul 2 add 1] ]
+
+# What Pango knows about the place before every letter.
+int can_stand = 16
+int word_start = 32
+int word_boundary = 4096
+int word_end = 64
+
+fn joins [str words, int byte] bool [ = [[str.at words, byte] band 192] eq 128 ]
+
+fn next_byte [str words, int byte, int n] int [
+    byte = byte add 1
+    while [byte lt n and joins words, byte] [ byte = byte add 1 ]
+    = byte
+]
+fn last_byte [str words, int byte] int [
+    byte = byte sub 1
+    while [byte gt 0 and joins words, byte] [ byte = byte sub 1 ]
+    = byte
+]
+fn letters_before [str words, int byte] int [
+    int k = 0
+    int i = 0
+    while [i lt byte] [
+        if [not joins words, i] [ k = k add 1 ]
+        i = i add 1
+    ]
+    = k
+]
+
+# The next place for a caret in a direction: 1 or -1. Stays where it is at an
+# end of the text. Kind 0 goes letter by letter, 1 to the starts of words, 2 to
+# the ends of words.
+pub fn step [int p, int byte, int way, int kind] int [
+    if [not lay p] [ = byte ]
+    warm p
+    ptr int facts = pango_layout_get_log_attrs_readonly all[p].layout, one
+    str words = pango_layout_get_text all[p].layout
+    int n = all[p].length
+    int k = letters_before words, byte
+    int want = can_stand
+    if [kind eq 1] [ want = word_start ]
+    if [kind eq 2] [ want = word_end ]
+    while [[way gt 0 and byte lt n] or [way lt 0 and byte gt 0]] [
+        if [way gt 0] [ byte = next_byte words, byte, n ]
+        else [ byte = last_byte words, byte ]
+        k = k add way
+        if [k lt one[0] and [facts[k] band want] ne 0] [ = byte ]
+    ]
+    = byte
+]
+
+# Does a word start or end before this byte?
+pub fn edge [int p, int byte, bool start] bool [
+    if [not lay p] [ = false ]
+    warm p
+    ptr int facts = pango_layout_get_log_attrs_readonly all[p].layout, one
+    int k = letters_before [pango_layout_get_text all[p].layout], byte
+    int want = word_end
+    if [start] [ want = word_start ]
+    = k lt one[0] and [facts[k] band want] ne 0
+]
+
+# How many words there are in some text.
+pub fn count_words [str words] int [
+    int n = str.len words
+    if [n eq 0] [ = 0 ]
+    if [[g_utf8_validate words, n, null] band 1 eq 0] [ = 0 ]
+    int k = [letters_before words, n] add 1
+    ptr int facts = sys.alloc k
+    if [not facts] [ = 0 ]
+    pango_get_log_attrs words, n, [0 sub 1], [pango_language_get_default []], facts, k
+    int found = 0
+    bool fresh = true
+    int i = 0
+    while [i lt k] [
+        # "don't" has two starts and is one word.
+        if [[facts[i] band word_boundary] ne 0] [ fresh = true ]
+        if [fresh and [facts[i] band word_start] ne 0] [
+            found = found add 1
+            fresh = false
+        ]
+        i = i add 1
+    ]
+    sys.free facts
+    = found
+]
+
+# Make sure the row has its pixels.
+pub fn draw [int p, int r] bool [
+    all[p].rows[r].seen = now
+    if [all[p].rows[r].drawn] [ = all[p].rows[r].mask ne null ]
+    all[p].rows[r].drawn = true
+    warm p
+    ptr char line = pango_layout_get_line_readonly all[p].layout, r
+    pango_layout_line_get_extents line, box, null
+    if [box[2] le 0 or box[3] le 0] [ = false ]
+    int x = [box[0] shr 10] sub 1
+    int y = [box[1] shr 10] sub 1
+    int w = [[box[0] add box[2] add 1023] shr 10] add 1 sub x
+    int h = [[box[1] add box[3] add 1023] shr 10] add 1 sub y
+    if [w gt 16384] [ w = 16384 ]
+    if [h gt 4096] [ h = 4096 ]
+    ptr char image = cairo_image_surface_create 0, w, h
+    if [[cairo_surface_status image] ne 0] [
+        cairo_surface_destroy image
+        = false
+    ]
+    ptr char ctx = cairo_create image
+    cairo_set_source_rgb ctx, 1.0, 1.0, 1.0
+    cairo_move_to ctx, [0 sub x], [0 sub y]
+    pango_cairo_show_layout_line ctx, line
+    cairo_destroy ctx
+    ptr int mask = label.ink image, w, h
+    cairo_surface_destroy image
+    if [not mask] [ = false ]
+    all[p].rows[r].mask = mask
+    all[p].rows[r].colored = label.ink_colored
+    all[p].rows[r].x = x
+    all[p].rows[r].y = y
+    all[p].rows[r].w = w
+    all[p].rows[r].h = h
+    held = held add [w mul h]
+    = true
+]
+
+ptr float ink_r = null
+ptr float ink_g = null
+ptr float ink_b = null
+ptr float ink_a = null
+# Draws a row with cairo, for paper. The paragraph starts at x, y, and a pixel
+# of it is `scale` wide there. The color is the one that is set.
+pub fn print [int p, int r, ptr char ctx, float x, float y, float scale] int [
+    if [not lay p] [ = 0 ]
+    if [r lt 0 or r ge all[p].count] [ = 0 ]
+    cairo_save ctx
+    cairo_translate ctx, x, y
+    cairo_scale ctx, scale, scale
+    float left = all[p].rows[r].left div 1024.0
+    float base = all[p].rows[r].base div 1024.0
+    warm p
+    ptr char row = pango_layout_get_line_readonly all[p].layout, r
+    if [all[p].heavy] [
+        # cairo may put the plain letters of a variable font in a PDF where heavy
+        # ones belong. So these are drawn as shapes, and the letters lie under
+        # them unseen, to be found and copied.
+        if [not ink_r] [
+            ink_r = sys.alloc 1
+            ink_g = sys.alloc 1
+            ink_b = sys.alloc 1
+            ink_a = sys.alloc 1
+        ]
+        cairo_pattern_get_rgba [cairo_get_source ctx], ink_r, ink_g, ink_b, ink_a
+        cairo_new_path ctx
+        cairo_move_to ctx, left, base
+        pango_cairo_layout_line_path ctx, row
+        cairo_fill ctx
+        cairo_set_source_rgba ctx, ink_r[0], ink_g[0], ink_b[0], 0.004
+    ]
+    cairo_move_to ctx, left, base
+    pango_cairo_show_layout_line ctx, row
+    = cairo_restore ctx
+]
+
+# Call once a frame. Rows that are out of sight make room when there are many.
+pub fn sweep [] int [
+    now = now add 1
+    int i = 0
+    while [i lt gone_count] [
+        sys.free gone[i]
+        i = i add 1
+    ]
+    gone_count = 0
+    int p = 1
+    if [warm_count gt most_warm] [
+        while [p lt count] [
+            if [all[p].used and all[p].warm and [now sub all[p].seen] gt 2] [ cool p ]
+            p = p add 1
+        ]
+        p = 1
+    ]
+    if [held le most_held] [ = 0 ]
+    while [p lt count] [
+        int r = 0
+        while [all[p].used and r lt all[p].count] [
+            if [all[p].rows[r].mask and [now sub all[p].rows[r].seen] gt 2] [ blank p, r ]
+            r = r add 1
+        ]
+        p = p add 1
+    ]
+    = 1
+]

@@ -1,0 +1,72 @@
+# Bounded, single-line property labels. Never cut a UTF-8 code point.
+pub struct Builder [
+    bytes data
+    int length
+    bool full
+]
+
+pub fn builder [] ptr Builder [
+    ptr Builder buffer = sys.alloc 1
+    if [not buffer] [ = null ]
+    bytes data = bytes.alloc 512
+    if [not data] [
+        sys.free buffer
+        = null
+    ]
+    buffer[0] = Builder [data, 0, false]
+    = buffer
+]
+
+pub fn add [ptr Builder buffer, str text] int [
+    if [not buffer] [ = 0 ]
+    if [buffer[0].full] [ = 0 ]
+    int remaining = 509 sub buffer[0].length
+    int length = str.len text
+    bool shortened = length gt remaining
+    if [shortened] [
+        length = remaining
+        while [length gt 0 and [[str.at text, length] band 192] eq 128] [
+            length = length sub 1
+        ]
+    ]
+    int i = 0
+    while [i lt length] [
+        int byte = str.at text, i
+        if [byte lt 32 or byte eq 127] [ byte = 32 ]
+        bytes.set buffer[0].data, [buffer[0].length add i], byte
+        i = i add 1
+    ]
+    buffer[0].length = buffer[0].length add length
+    if [shortened] [
+        int end = buffer[0].length
+        bytes.set buffer[0].data, end, 226
+        bytes.set buffer[0].data, [end add 1], 128
+        bytes.set buffer[0].data, [end add 2], 166
+        buffer[0].length = end add 3
+        buffer[0].full = true
+    ]
+    = 0
+]
+
+pub fn add_int [ptr Builder buffer, int number] int [
+    str text = int.str number
+    if [text] [
+        add buffer, text
+        sys.free text
+    ]
+    = 0
+]
+
+# Consumes the builder and returns a newly owned string.
+pub fn finish [ptr Builder buffer] str [
+    if [not buffer] [ = null ]
+    bytes part = bytes.slice buffer[0].data, 0, buffer[0].length
+    str result = null
+    if [part] [
+        result = bytes.to_str part
+        bytes.free part
+    ]
+    bytes.free buffer[0].data
+    sys.free buffer
+    = result
+]

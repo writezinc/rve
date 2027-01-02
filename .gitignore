@@ -1,0 +1,5 @@
+build/
+/zinc
+__pycache__/
+*.pyc
+.discord-bot-polls.json*

@@ -1,0 +1,204 @@
+use './inspection_data.zn' as records
+use './view.zn' as view
+
+struct Dump [
+    bytes data
+    int length
+    bool failed
+]
+
+fn reserve [ptr Dump dump, int additional] bool [
+    if [dump[0].failed] [ = false ]
+    int length = dump[0].length
+    if [additional gt 2147483647 sub length] [
+        dump[0].failed = true
+        = false
+    ]
+    int required = length add additional
+    int capacity = bytes.len dump[0].data
+    if [required le capacity] [ = true ]
+    if [capacity le 1073741823] [ capacity = capacity mul 2 ]
+    if [capacity lt required] [ capacity = required ]
+    bytes grown = bytes.alloc capacity
+    if [not grown] [
+        dump[0].failed = true
+        = false
+    ]
+    int i = 0
+    while [i lt length] [
+        bytes.set grown, i, [bytes.at dump[0].data, i]
+        i = i add 1
+    ]
+    bytes.free dump[0].data
+    dump[0].data = grown
+    = true
+]
+
+fn add [ptr Dump dump, str text] int [
+    int length = str.len text
+    if [not reserve dump, length] [ = 0 ]
+    bytes data = dump[0].data
+    int position = dump[0].length
+    int i = 0
+    while [i lt length] [
+        bytes.set data, [position add i], [str.at text, i]
+        i = i add 1
+    ]
+    dump[0].length = position add length
+    = 0
+]
+
+fn add_byte [ptr Dump dump, int byte] int [
+    if [not reserve dump, 1] [ = 0 ]
+    bytes.set dump[0].data, dump[0].length, byte
+    dump[0].length = dump[0].length add 1
+    = 0
+]
+
+fn add_int [ptr Dump dump, int value] int [
+    str text = int.str value
+    if [not text] [
+        dump[0].failed = true
+        = 0
+    ]
+    add dump, text
+    sys.free text
+    = 0
+]
+
+fn add_quoted [ptr Dump dump, str field, str value] int [
+    int length = str.len value
+    if [length eq 0] [ = 0 ]
+    add dump, field
+    add_byte dump, 34
+    int i = 0
+    while [i lt length and not dump[0].failed] [
+        int ch = str.at value, i
+        int escaped = 0
+        if [ch eq 34 or ch eq 92] [ escaped = ch ]
+        if [ch eq 10] [ escaped = 110 ]
+        if [ch eq 13] [ escaped = 114 ]
+        if [ch eq 9] [ escaped = 116 ]
+        if [escaped ne 0] [
+            add_byte dump, 92
+            ch = escaped
+        ]
+        if [ch lt 32 or ch eq 127] [ ch = 63 ]
+        add_byte dump, ch
+        i = i add 1
+    ]
+    = add_byte dump, 34
+]
+
+fn add_binding [ptr Dump dump, records.Record record] int [
+    if [record.binding eq 0] [ = 0 ]
+    add dump, ' state=#'
+    add_int dump, record.binding
+    add dump, ' revision='
+    add_int dump, record.revision
+    if [record.has_int_value] [
+        if [record.left_dependency ne 0] [
+            add dump, ' derived inputs=#'
+            add_int dump, record.left_dependency
+            add dump, ',#'
+            add_int dump, record.right_dependency
+        ]
+        add dump, ' value='
+        add_int dump, record.int_value
+    ]
+    = 0
+]
+
+fn add_repaint [ptr Dump dump, str label, int reasons] int [
+    add dump, label
+    if [reasons eq 0] [ add dump, ' none' ]
+    if [reasons band view.repaint_view ne 0] [ add dump, ' view' ]
+    if [reasons band view.repaint_binding ne 0] [ add dump, ' binding' ]
+    if [reasons band view.repaint_layout ne 0] [ add dump, ' layout' ]
+    if [reasons band view.repaint_invalidate ne 0] [ add dump, ' invalidate' ]
+    if [reasons band view.repaint_interaction ne 0] [ add dump, ' interaction' ]
+    if [reasons band view.repaint_manual ne 0] [ add dump, ' manual' ]
+    = add_byte dump, 10
+]
+
+fn add_element [ptr Dump dump, records.Record record, int depth] int [
+    int spaces = 0
+    while [spaces lt depth] [
+        add dump, '  '
+        spaces = spaces add 1
+    ]
+    add dump, record.role
+    add dump, ' #'
+    add_int dump, record.id
+    if [record.parent ne 0] [
+        add dump, ' parent=#'
+        add_int dump, record.parent
+    ]
+    add dump, ' bounds='
+    add_int dump, record.area.x
+    add_byte dump, 44
+    add_int dump, record.area.y
+    add_byte dump, 44
+    add_int dump, record.area.w
+    add_byte dump, 44
+    add_int dump, record.area.h
+    if [record.focused] [ add dump, ' focused' ]
+    if [record.hovered] [ add dump, ' hovered' ]
+    if [record.pressed] [ add dump, ' pressed' ]
+    add_quoted dump, ' label=', record.name
+    add_binding dump, record
+    add_quoted dump, ' source=', record.source
+    = add_byte dump, 10
+]
+
+# Returns an owned UTF-8 snapshot of the currently retained tree, or null on
+# allocation failure. Show the window before inspecting measured bounds.
+pub fn inspect_tree [] str [
+    ptr Dump dump = sys.alloc 1
+    if [not dump] [ = null ]
+    bytes data = bytes.alloc 1024
+    if [not data] [
+        sys.free dump
+        = null
+    ]
+    dump[0] = Dump [data, 0, false]
+    add dump, 'RVE Inspector\n'
+    add_repaint dump, 'Repaint pending:', [view.pending_repaint_reasons []]
+    add_repaint dump, 'Last frame:', [view.last_frame_reasons []]
+    if [view.layout_pending []] [ add dump, 'Layout pending\n' ]
+    int parent = 0
+    int depth = 0
+    int id = records.first_record []
+    while [id ne 0 and not dump[0].failed] [
+        records.Record element = records.record id
+        int target = element.parent
+        while [parent ne target and parent ne 0] [
+            parent = view.parent_element parent
+            depth = depth sub 1
+        ]
+        add_element dump, element, depth
+        parent = id
+        depth = depth add 1
+        id = records.next_record id
+    ]
+    str result = null
+    if [not dump[0].failed] [
+        bytes snapshot = bytes.slice dump[0].data, 0, dump[0].length
+        if [snapshot] [
+            result = bytes.to_str snapshot
+            bytes.free snapshot
+        ]
+    ]
+    bytes.free dump[0].data
+    sys.free dump
+    = result
+]
+
+pub fn inspect_write [str path] bool [
+    if [not path] [ = false ]
+    str snapshot = inspect_tree []
+    if [not snapshot] [ = false ]
+    bool written = io.write_text path, snapshot ne 0
+    sys.free snapshot
+    = written
+]

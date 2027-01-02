@@ -1,0 +1,272 @@
+pub struct Rect [
+    pub int x
+    pub int y
+    pub int w
+    pub int h
+]
+
+pub struct Track [
+    pub int minimum
+    pub int maximum
+    pub int weight
+]
+
+pub int align_start = 0
+pub int align_center = 1
+pub int align_end = 2
+pub int align_stretch = 3
+
+struct Span [
+    int offset
+    int length
+]
+
+fn nonnegative [int value] int [
+    if [value lt 0] [ = 0 ]
+    = value
+]
+
+fn smaller [int a, int b] int [
+    if [a lt b] [ = a ]
+    = b
+]
+
+fn advance [int origin, int offset] int [
+    if [origin gt 2147483647 sub offset] [ = 2147483647 ]
+    = origin add offset
+]
+
+pub fn rect [int x, int y, int w, int h] Rect [
+    = Rect [x, y, [nonnegative w], [nonnegative h]]
+]
+
+pub fn inset [Rect bounds, int padding] Rect [
+    int width = nonnegative bounds.w
+    int height = nonnegative bounds.h
+    int pad = nonnegative padding
+    int dx = smaller pad, [width div 2]
+    int dy = smaller pad, [height div 2]
+    int w = width sub [smaller pad, width]
+    int h = height sub [smaller pad, height]
+    w = w sub [smaller pad, w]
+    h = h sub [smaller pad, h]
+    = Rect [[advance bounds.x, dx], [advance bounds.y, dy], w, h]
+]
+
+# Bounds include their left and top edges and exclude their right and bottom edges.
+pub fn contains [Rect bounds, int x, int y] bool [
+    if [x lt bounds.x or y lt bounds.y] [ = false ]
+    int dx = x sub bounds.x
+    int dy = y sub bounds.y
+    = dx ge 0 and dx lt bounds.w and dy ge 0 and dy lt bounds.h
+]
+
+fn aligned_span [int extent, int preferred, int alignment] Span [
+    int room = nonnegative extent
+    if [alignment eq align_stretch] [ = Span [0, room] ]
+    int size = smaller [nonnegative preferred], room
+    int excess = room sub size
+    if [alignment eq align_end] [ = Span [excess, size] ]
+    if [alignment eq align_center] [ = Span [[excess div 2], size] ]
+    = Span [0, size]
+]
+
+pub fn align_rect [Rect bounds, int width, int height, int horizontal, int vertical] Rect [
+    Span x = aligned_span bounds.w, width, horizontal
+    Span y = aligned_span bounds.h, height, vertical
+    = Rect [[advance bounds.x, x.offset], [advance bounds.y, y.offset], x.length, y.length]
+]
+
+fn track_space [int count, int extent, int gap] int [
+    int available = nonnegative extent
+    int gaps = count sub 1
+    int spacing = nonnegative gap
+    if [gaps le 0] [ = available ]
+    if [spacing gt available div gaps] [ = 0 ]
+    = available sub [spacing mul gaps]
+]
+
+# Nonnegative specs are pixel sizes. Negative specs are fractional weights.
+# Reserve gaps, fit fixed tracks in order, then divide remaining pixels among
+# fractional tracks. Both buffers must hold count elements and may be the same.
+pub fn resolve_tracks [ptr int specs, int count, int extent, int gap, ptr int sizes] bool [
+    if [count lt 0] [ = false ]
+    if [count eq 0] [ = true ]
+    if [not specs or not sizes] [ = false ]
+
+    int available = track_space count, extent, gap
+    int remaining = available
+    float total_weight = 0.0
+    int last_fraction = 0 sub 1
+    int index = 0
+    while [index lt count] [
+        int spec = specs[index]
+        if [spec lt 0] [
+            total_weight = total_weight sub [spec as float]
+            last_fraction = index
+        ]
+        else [
+            remaining = remaining sub [smaller spec, remaining]
+        ]
+        index = index add 1
+    ]
+
+    int fixed_budget = available sub remaining
+    float weight = 0.0
+    int assigned = 0
+    index = 0
+    while [index lt count] [
+        int spec = specs[index]
+        if [spec lt 0] [
+            weight = weight sub [spec as float]
+            int through_track = remaining
+            if [index ne last_fraction] [
+                float share = [remaining as float] mul [weight div total_weight]
+                through_track = share as int
+            ]
+            sizes[index] = through_track sub assigned
+            assigned = through_track
+        ]
+        else [
+            int size = smaller spec, fixed_budget
+            sizes[index] = size
+            fixed_budget = fixed_budget sub size
+        ]
+        index = index add 1
+    ]
+    = true
+]
+
+pub fn fixed_track [int size] Track [
+    = Track [size, size, 0]
+]
+
+# Set maximum to -1 for an unbounded track. A zero weight holds its minimum.
+pub fn flex_track [int minimum, int maximum, int weight] Track [
+    = Track [minimum, maximum, weight]
+]
+
+fn growth_room [Track track, int size] int [
+    if [track.maximum lt 0] [ = 2147483647 sub size ]
+    = track.maximum sub size
+]
+
+pub fn valid_tracks [ptr Track tracks, int count] bool [
+    if [count lt 0] [ = false ]
+    if [count eq 0] [ = true ]
+    if [not tracks] [ = false ]
+    int index = 0
+    while [index lt count] [
+        Track track = tracks[index]
+        if [track.minimum lt 0 or track.weight lt 0 or track.maximum lt 0 sub 1] [ = false ]
+        if [track.maximum ge 0 and track.maximum lt track.minimum] [ = false ]
+        index = index add 1
+    ]
+    = true
+]
+
+# Reserve gaps and allocate minima in order. Distribute the remaining pixels
+# by weight, giving spare capacity to other tracks when a track reaches its
+# maximum. If all tracks are capped, unused space remains after the last track.
+# Invalid specifications leave the caller's output buffer unchanged.
+pub fn resolve_flexible_tracks [ptr Track tracks, int count, int extent, int gap, ptr int sizes] bool [
+    if [count eq 0] [ = true ]
+    if [not sizes or not valid_tracks tracks, count] [ = false ]
+
+    int remaining = track_space count, extent, gap
+    int index = 0
+    while [index lt count] [
+        int size = smaller tracks[index].minimum, remaining
+        sizes[index] = size
+        remaining = remaining sub size
+        index = index add 1
+    ]
+
+    while [remaining gt 0] [
+        float total_weight = 0.0
+        int last = 0 sub 1
+        index = 0
+        while [index lt count] [
+            Track track = tracks[index]
+            if [track.weight gt 0 and growth_room track, sizes[index] gt 0] [
+                total_weight = total_weight add [track.weight as float]
+                last = index
+            ]
+            index = index add 1
+        ]
+        if [last lt 0] [ break ]
+
+        int budget = remaining
+        float weight = 0.0
+        int assigned = 0
+        index = 0
+        while [index le last] [
+            Track track = tracks[index]
+            int room = growth_room track, sizes[index]
+            if [track.weight gt 0 and room gt 0] [
+                weight = weight add [track.weight as float]
+                int through_track = budget
+                if [index ne last] [
+                    float share = [budget as float] mul [weight div total_weight]
+                    through_track = share as int
+                ]
+                int added = smaller [through_track sub assigned], room
+                sizes[index] = sizes[index] add added
+                remaining = remaining sub added
+                assigned = through_track
+            ]
+            index = index add 1
+        ]
+    ]
+    = true
+]
+
+fn valid_span [ptr int sizes, int count, int start, int tracks] bool [
+    if [not sizes or start lt 0 or start ge count or tracks le 0] [ = false ]
+    = tracks le count sub start
+]
+
+fn axis_span [ptr int sizes, int extent, int gap, int start, int tracks] Span [
+    int room = nonnegative extent
+    int spacing = nonnegative gap
+    int offset = 0
+    int index = 0
+    while [index lt start and offset lt room] [
+        offset = offset add [smaller [nonnegative sizes[index]], [room sub offset]]
+        offset = offset add [smaller spacing, [room sub offset]]
+        index = index add 1
+    ]
+    int end = offset
+    index = start
+    int stop = start add tracks
+    while [index lt stop and end lt room] [
+        if [index gt start] [ end = end add [smaller spacing, [room sub end]] ]
+        end = end add [smaller [nonnegative sizes[index]], [room sub end]]
+        index = index add 1
+    ]
+    = Span [offset, [end sub offset]]
+]
+
+pub fn row [Rect bounds, ptr int sizes, int count, int gap, int index] Rect [
+    if [not valid_span sizes, count, index, 1] [ = Rect [bounds.x, bounds.y, 0, 0] ]
+    Span track = axis_span sizes, bounds.w, gap, index, 1
+    = rect [advance bounds.x, track.offset], bounds.y, track.length, bounds.h
+]
+
+pub fn column [Rect bounds, ptr int sizes, int count, int gap, int index] Rect [
+    if [not valid_span sizes, count, index, 1] [ = Rect [bounds.x, bounds.y, 0, 0] ]
+    Span track = axis_span sizes, bounds.h, gap, index, 1
+    = rect bounds.x, [advance bounds.y, track.offset], bounds.w, track.length
+]
+
+pub fn spatial [Rect bounds, ptr int column_sizes, int column_count, int column_gap, ptr int row_sizes, int row_count, int row_gap, int column, int row, int column_span, int row_span] Rect [
+    if [not valid_span column_sizes, column_count, column, column_span] [
+        = Rect [bounds.x, bounds.y, 0, 0]
+    ]
+    if [not valid_span row_sizes, row_count, row, row_span] [
+        = Rect [bounds.x, bounds.y, 0, 0]
+    ]
+    Span x = axis_span column_sizes, bounds.w, column_gap, column, column_span
+    Span y = axis_span row_sizes, bounds.h, row_gap, row, row_span
+    = Rect [[advance bounds.x, x.offset], [advance bounds.y, y.offset], x.length, y.length]
+]

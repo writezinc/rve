@@ -1,0 +1,179 @@
+# Timed integer transitions for observable RVE state. Hosts supply the low
+# 32 bits of a monotonic millisecond clock and can sleep until next_delay.
+use './reactive.zn' as state
+
+pub int linear = 0
+pub int ease_in = 1
+pub int ease_out = 2
+pub int ease_in_out = 3
+
+struct Track [
+    int binding
+    int origin
+    int target
+    int duration_ms
+    int curve
+    int start_ms
+]
+
+int frame_ms = 16
+int capacity = 1024
+ptr Track tracks = null
+int count = 0
+int last_frame_ms = 0
+bool reduced_motion = false
+
+# Normalized progress is clamped. A zero or negative duration completes now.
+pub fn progress [int elapsed_ms, int duration_ms] float [
+    if [duration_ms le 0 or elapsed_ms ge duration_ms] [ = 1.0 ]
+    if [elapsed_ms le 0] [ = 0.0 ]
+    = [elapsed_ms as float] div duration_ms
+]
+
+fn eased [float fraction, int curve] float [
+    if [curve eq ease_in] [ = fraction mul fraction ]
+    if [curve eq ease_out] [ = fraction mul [2.0 sub fraction] ]
+    if [curve eq ease_in_out] [ = fraction mul fraction mul [3.0 sub 2.0 mul fraction] ]
+    = fraction
+]
+
+# Rounds to the nearest integer, with ties away from zero. Convert the
+# endpoints before subtracting so even an INT_MIN to INT_MAX track is valid.
+pub fn interpolate [int origin, int target, int elapsed_ms, int duration_ms, int curve] int [
+    float fraction = progress elapsed_ms, duration_ms
+    if [fraction le 0.0] [ = origin ]
+    if [fraction ge 1.0] [ = target ]
+    fraction = eased fraction, curve
+    float delta = [target as float] sub [origin as float]
+    float value = [origin as float] add [delta mul fraction]
+    if [value lt 0.0] [ = [value sub 0.5] as int ]
+    = [value add 0.5] as int
+]
+
+# Delta is valid across 32-bit clock rollover for intervals under 2^31 ms.
+fn elapsed [int now_ms, int then_ms] int [
+    int distance = now_ms sub then_ms
+    if [distance lt 0] [ = 0 ]
+    = distance
+]
+
+fn find [int binding] int [
+    int index = 1
+    while [index le count] [
+        if [tracks[index].binding eq binding] [ = index ]
+        index = index add 1
+    ]
+    = 0
+]
+
+fn discard [int index] int [
+    tracks[index] = tracks[count]
+    count = count sub 1
+    = 0
+]
+
+pub fn cancel [int binding] bool [
+    int index = find binding
+    if [index eq 0] [ = false ]
+    discard index
+    = true
+]
+
+# Stop every transition at its currently published value. Keep allocated
+# storage and the reduced-motion preference for subsequent animations.
+pub fn cancel_all [] int [
+    int cancelled = count
+    count = 0
+    = cancelled
+]
+
+# A new transition replaces the active one on that binding, starting from
+# the currently published value. Zero duration or reduced motion jumps to
+# the target. Returns false for an invalid handle or when allocation fails.
+pub fn animate_int [int binding, int target, int duration_ms, int curve, int now_ms] bool [
+    if [not state.is_source_int binding] [ = false ]
+    int origin = state.get_int binding
+    int index = find binding
+    if [reduced_motion or duration_ms le 0 or origin eq target] [
+        if [index ne 0] [ discard index ]
+        state.set_int binding, target
+        = true
+    ]
+    if [index eq 0] [
+        if [count eq capacity] [ = false ]
+        if [not tracks] [
+            tracks = sys.alloc [capacity add 1]
+            if [not tracks] [ = false ]
+        ]
+        if [count eq 0] [ last_frame_ms = now_ms ]
+        count = count add 1
+        index = count
+    ]
+    tracks[index] = Track [binding, origin, target, duration_ms, curve, now_ms]
+    = true
+]
+
+# Time until the next frame or earlier completion. Minus one lets the host
+# block indefinitely while the timeline is idle.
+pub fn next_delay [int now_ms] int [
+    if [count eq 0] [ = 0 sub 1 ]
+    int delay = frame_ms sub [elapsed now_ms, last_frame_ms]
+    if [delay le 0] [ = 0 ]
+    int index = 1
+    while [index le count] [
+        int remaining = tracks[index].duration_ms sub [elapsed now_ms, tracks[index].start_ms]
+        if [remaining le 0] [ = 0 ]
+        if [remaining lt delay] [ delay = remaining ]
+        index = index add 1
+    ]
+    = delay
+]
+
+# Publish a frame when due. All animated writes share one reactive batch.
+pub fn advance [int now_ms] int [
+    if [count eq 0 or next_delay now_ms gt 0] [ = count ]
+    state.begin_batch []
+    int index = 1
+    while [index le count] [
+        Track track = tracks[index]
+        if [not state.is_source_int track.binding] [
+            discard index
+            continue
+        ]
+        int age = elapsed now_ms, track.start_ms
+        int value = interpolate track.origin, track.target, age, track.duration_ms, track.curve
+        state.set_int track.binding, value
+        if [age ge track.duration_ms] [
+            discard index
+        ] else [
+            index = index add 1
+        ]
+    ]
+    state.end_batch []
+    last_frame_ms = now_ms
+    = count
+]
+
+# Enabling reduced motion completes all tracks in one batch and returns the
+# number of tracks completed. Later transitions complete immediately.
+pub fn set_reduced_motion [bool enabled] int [
+    reduced_motion = enabled
+    if [not enabled or count eq 0] [ = 0 ]
+    int completed = count
+    state.begin_batch []
+    while [count gt 0] [
+        state.set_int tracks[count].binding, tracks[count].target
+        count = count sub 1
+    ]
+    state.end_batch []
+    = completed
+]
+
+pub fn reset [] int [
+    if [tracks] [ sys.free tracks ]
+    tracks = null
+    count = 0
+    last_frame_ms = 0
+    reduced_motion = false
+    = 0
+]

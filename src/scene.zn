@@ -1,0 +1,33 @@
+use './layout.zn' as layout
+
+fn later [int a, int b] int [
+    if [a gt b] [ = a ]
+    = b
+]
+
+fn remaining [int origin, int extent, int start] int [
+    int offset = start sub origin
+    if [offset lt 0 or offset ge extent] [ = 0 ]
+    = extent sub offset
+]
+
+fn shared_extent [int a_origin, int a_extent, int b_origin, int b_extent, int start] int [
+    int a_remaining = remaining a_origin, a_extent, start
+    int b_remaining = remaining b_origin, b_extent, start
+    if [a_remaining lt b_remaining] [ = a_remaining ]
+    = b_remaining
+]
+
+# Resolve a nested clip without evaluating endpoints outside the Zinc int range.
+pub fn intersection [layout.Rect a, layout.Rect b] layout.Rect [
+    int x = later a.x, b.x
+    int y = later a.y, b.y
+    int w = shared_extent a.x, a.w, b.x, b.w, x
+    int h = shared_extent a.y, a.h, b.y, b.h, y
+    = layout.rect x, y, w, h
+]
+
+pub fn intersects [layout.Rect a, layout.Rect b] bool [
+    layout.Rect overlap = intersection a, b
+    = overlap.w gt 0 and overlap.h gt 0
+]

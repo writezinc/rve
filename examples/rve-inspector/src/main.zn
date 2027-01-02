@@ -1,0 +1,473 @@
+use 'rve' as ui
+use './format.zn' as strings
+use '../../../src/platform.zn' as native
+
+extern fn SDL_GetTicks [] long
+
+struct ElementRow [
+    int label
+    int button
+]
+
+int page_size = 8
+int row_capacity = 1024
+ptr ElementRow rows = null
+ptr int depth = null
+ptr ui.Inspection tree = null
+int selected = 0
+int page = 0
+
+str snapshot_path = null
+int reload = 0
+int previous = 0
+int next = 0
+int status = 0
+int repaint_status = 0
+int counter = 0
+int identity = 0
+int label_value = 0
+int geometry = 0
+int flags = 0
+int binding = 0
+int source = 0
+ptr ui.Watch watcher = null
+bool live_mode = false
+
+fn publish [int state, ptr strings.Builder builder] int [
+    if [not builder] [ = 0 ]
+    str text = strings.finish builder
+    if [text] [
+        ui.set_text state, text
+        sys.free text
+    ]
+    = 0
+]
+
+fn show_property [int state, str value] int [
+    ptr strings.Builder line = strings.builder []
+    strings.add line, value
+    = publish state, line
+]
+
+fn repaint_names [ptr strings.Builder line, int reasons] int [
+    if [reasons eq 0] [ strings.add line, ' none' ]
+    if [reasons band ui.repaint_view ne 0] [ strings.add line, ' view' ]
+    if [reasons band ui.repaint_binding ne 0] [ strings.add line, ' binding' ]
+    if [reasons band ui.repaint_layout ne 0] [ strings.add line, ' layout' ]
+    if [reasons band ui.repaint_invalidate ne 0] [ strings.add line, ' invalidate' ]
+    if [reasons band ui.repaint_interaction ne 0] [ strings.add line, ' interaction' ]
+    if [reasons band ui.repaint_manual ne 0] [ strings.add line, ' manual' ]
+    = 0
+]
+
+fn show_repaint [] int [
+    if [not ui.inspection_has_repaint tree] [
+        ui.set_text repaint_status, 'Repaint information unavailable (version 1)'
+        = 0
+    ]
+    ptr strings.Builder line = strings.builder []
+    strings.add line, 'Pending:'
+    repaint_names line, [ui.inspection_pending_repaint tree]
+    strings.add line, '   ·   Last frame:'
+    repaint_names line, [ui.inspection_last_repaint tree]
+    = publish repaint_status, line
+]
+
+fn unique_label [ui.Record record, int indent, ptr strings.Builder builder] int [
+    if [not builder] [ = 0 ]
+    int i = 0
+    while [i lt indent and i lt 5] [
+        strings.add builder, '    '
+        i = i add 1
+    ]
+    if [indent gt 5] [ strings.add builder, '… ' ]
+    strings.add builder, '#'
+    strings.add_int builder, record.id
+    strings.add builder, '   '
+    strings.add builder, record.role
+    if [str.len record.name gt 0] [
+        strings.add builder, '  ·  '
+        strings.add builder, record.name
+    ]
+    = 0
+]
+
+fn details [ui.Record record] int [
+    if [record.id eq 0] [
+        ui.set_text identity, 'No element selected'
+        ui.set_text label_value, '—'
+        ui.set_text geometry, '—'
+        ui.set_text flags, '—'
+        ui.set_text binding, '—'
+        ui.set_text source, '—'
+        = 0
+    ]
+
+    ptr strings.Builder line = strings.builder []
+    unique_label record, 0, line
+    publish identity, line
+
+    if [record.has_int_value] [
+        line = strings.builder []
+        strings.add_int line, record.int_value
+        publish label_value, line
+    ] else [
+        if [str.len record.value gt 0] [
+            show_property label_value, record.value
+        ] else [
+            if [record.kind eq 10] [
+                ui.set_text label_value, 'Input value omitted'
+            ] else [ ui.set_text label_value, '—' ]
+        ]
+    ]
+
+    line = strings.builder []
+    strings.add_int line, record.area.w
+    strings.add line, ' × '
+    strings.add_int line, record.area.h
+    strings.add line, ' px   ·   x '
+    strings.add_int line, record.area.x
+    strings.add line, '   y '
+    strings.add_int line, record.area.y
+    if [record.parent ne 0] [
+        strings.add line, '   ·   parent #'
+        strings.add_int line, record.parent
+    ]
+    publish geometry, line
+
+    line = strings.builder []
+    if [record.focused] [ strings.add line, 'Focused  ' ]
+    if [record.hovered] [ strings.add line, 'Hovered  ' ]
+    if [record.pressed] [ strings.add line, 'Pressed  ' ]
+    if [not record.focused and not record.hovered and not record.pressed] [
+        if [record.focusable] [ strings.add line, 'Focusable' ]
+        else [ strings.add line, 'Idle' ]
+    ]
+    publish flags, line
+
+    if [record.binding ne 0] [
+        line = strings.builder []
+        strings.add line, 'State #'
+        strings.add_int line, record.binding
+        strings.add line, '   ·   revision '
+        strings.add_int line, record.revision
+        if [record.left_dependency ne 0] [
+            strings.add line, '   ·   inputs #'
+            strings.add_int line, record.left_dependency
+            strings.add line, ', #'
+            strings.add_int line, record.right_dependency
+        ]
+        publish binding, line
+    ] else [ ui.set_text binding, 'Unbound' ]
+    if [str.len record.source gt 0] [ show_property source, record.source ]
+    else [ ui.set_text source, 'Unavailable' ]
+    = 0
+]
+
+fn fill_page [ui.Theme palette] int [
+    int total = ui.inspection_count tree
+    int start = page mul page_size
+    int end = start add page_size
+    if [end gt total] [ end = total ]
+    ui.set_button_visible previous, [page gt 0]
+    ui.set_button_visible next, [end lt total]
+
+    ptr strings.Builder line = strings.builder []
+    if [total eq 0] [
+        strings.add line, '0 elements'
+    ] else [
+        strings.add_int line, [start add 1]
+        strings.add line, '–'
+        strings.add_int line, end
+        strings.add line, ' of '
+        strings.add_int line, total
+        strings.add line, ' elements'
+    ]
+    publish counter, line
+
+    ui.Style plain = ui.secondary palette
+    ui.Style active = ui.primary palette
+    int i = 0
+    while [i lt page_size] [
+        int index = start add i
+        bool visible = index lt total
+        ui.set_button_visible rows[i].button, visible
+        if [visible] [
+            ui.Record record = ui.inspection_at tree, index
+            line = strings.builder []
+            unique_label record, depth[index], line
+            publish rows[i].label, line
+            ui.Style style = plain
+            if [record.id eq selected] [ style = active ]
+            ui.set_button_style rows[i].button, style
+        ]
+        i = i add 1
+    ]
+    = 0
+]
+
+fn find_selected [] int [
+    int i = 0
+    int total = ui.inspection_count tree
+    while [i lt total] [
+        ui.Record record = ui.inspection_at tree, i
+        if [record.id eq selected] [ = i ]
+        i = i add 1
+    ]
+    = 0
+]
+
+# Parents precede their children in every valid snapshot.
+fn measure_depth [] int [
+    int i = 0
+    int total = ui.inspection_count tree
+    while [i lt total] [
+        ui.Record record = ui.inspection_at tree, i
+        depth[i] = 0
+        if [record.parent ne 0] [
+            int j = i sub 1
+            while [j ge 0] [
+                ui.Record ancestor = ui.inspection_at tree, j
+                if [ancestor.id eq record.parent] [
+                    depth[i] = depth[j] add 1
+                    break
+                ]
+                j = j sub 1
+            ]
+        ]
+        i = i add 1
+    ]
+    = 0
+]
+
+fn load [ui.Theme palette] int [
+    ptr ui.Inspection replacement = ui.open_inspection snapshot_path
+    if [not replacement] [
+        if [tree] [ ui.set_text status, 'Reload failed. Showing the previous snapshot.' ]
+        else [ ui.set_text status, 'Could not open the snapshot. Check the path and file format.' ]
+        fill_page palette
+        details [ui.inspection_at tree, [find_selected []]]
+        = 0
+    ]
+    if [tree] [ ui.close_inspection tree ]
+    tree = replacement
+    show_repaint []
+    int index = find_selected []
+    page = index div page_size
+    ui.Record record = ui.inspection_at tree, index
+    selected = record.id
+    measure_depth []
+    show_property status, snapshot_path
+    fill_page palette
+    details record
+    = 0
+]
+
+fn field [str caption] int [
+    ui.caption caption
+    int state = ui.state_text '—'
+    ui.text_from state
+    = state
+]
+
+fn build_view [ui.Theme palette] bool [
+    status = ui.state_text snapshot_path
+    repaint_status = ui.state_text 'Repaint information unavailable'
+    ui.heading 'RVE Inspector'
+    ui.text_from status
+    ui.text_from repaint_status
+
+    ptr int columns = sys.alloc 4
+    ptr int lines = sys.alloc 1
+    if [not columns or not lines] [
+        if [columns] [ sys.free columns ]
+        if [lines] [ sys.free lines ]
+        = false
+    ]
+    columns[0] = 164
+    columns[1] = 0 sub 1
+    columns[2] = 130
+    columns[3] = 130
+    lines[0] = 0 sub 1
+    if [ui.grid columns, 4, lines, 1, 42 eq 0] [
+        sys.free columns
+        sys.free lines
+        = false
+    ]
+    ui.cell 0, 0, 1, 1
+    reload = ui.button 'Reload snapshot'
+    ui.set_button_style reload, [ui.secondary palette]
+    ui.end []
+    ui.cell 2, 0, 1, 1
+    previous = ui.button 'Previous page'
+    ui.set_button_style previous, [ui.secondary palette]
+    ui.end []
+    ui.cell 3, 0, 1, 1
+    next = ui.button 'Next page'
+    ui.set_button_style next, [ui.secondary palette]
+    ui.end []
+    ui.end []
+
+    columns[0] = 0 sub 5
+    columns[1] = 0 sub 6
+    lines[0] = 0 sub 1
+    int grid = ui.grid columns, 2, lines, 1, 490
+    sys.free columns
+    sys.free lines
+    if [grid eq 0] [ = false ]
+
+    ui.cell 0, 0, 1, 1
+    ui.panel []
+    ui.heading 'Elements'
+    counter = ui.state_text ''
+    ui.text_from counter
+    int i = 0
+    while [i lt page_size] [
+        int state = ui.state_text ''
+        int button = ui.button_from state
+        ui.set_button_align_start button, true
+        rows[i] = ElementRow [state, button]
+        i = i add 1
+    ]
+    ui.end []
+    ui.end []
+
+    ui.cell 1, 0, 1, 1
+    ui.panel []
+    ui.heading 'Properties'
+    identity = field 'Element'
+    label_value = field 'Value'
+    geometry = field 'Bounds'
+    flags = field 'Interaction'
+    binding = field 'Reactive binding'
+    source = field 'Source location'
+    ui.end []
+    ui.end []
+    ui.end []
+    = true
+]
+
+fn theme [] ui.Theme [
+    ui.Theme palette = ui.dark []
+    palette.background = ui.rgb 20, 23, 29
+    palette.surface = ui.rgb 31, 36, 45
+    palette.foreground = ui.rgb 235, 239, 247
+    palette.muted = ui.rgb 173, 186, 203
+    palette.accent = ui.rgb 121, 185, 236
+    palette.accent_text = ui.rgb 14, 30, 45
+    palette.border = ui.rgb 68, 80, 97
+    palette.spacing = 6
+    palette.radius = 5
+    = palette
+]
+
+fn release [] int [
+    if [tree] [ ui.close_inspection tree ]
+    if [watcher] [ ui.close_inspection_watch watcher ]
+    if [rows] [ sys.free rows ]
+    if [depth] [ sys.free depth ]
+    ui.close []
+    = 0
+]
+
+fn main [int argc, ptr str argv] int [
+    if [argc eq 3 and str.eq argv[1], '--live'] [
+        live_mode = true
+        snapshot_path = argv[2]
+    ] else [
+        if [argc ne 2] [
+            io.print 'Usage: rve-inspector SNAPSHOT, or rve-inspector --live SNAPSHOT'
+            = 2
+        ]
+        snapshot_path = argv[1]
+    ]
+    if [not ui.window 'RVE Inspector', 1040, 655] [ = 1 ]
+    ui.minimum_size 820, 650
+    ui.Theme palette = theme []
+    ui.set_theme palette
+    rows = sys.alloc page_size
+    depth = sys.alloc row_capacity
+    if [not rows or not depth] [
+        release []
+        = 1
+    ]
+    if [not build_view palette] [
+        release []
+        = 1
+    ]
+    load palette
+    if [not ui.show []] [
+        io.print [ui.error []]
+        release []
+        = 1
+    ]
+
+    str capture = process.env 'RVE_INSPECTOR_CAPTURE'
+    if [capture and str.len capture gt 0] [
+        bool wrote = ui.snapshot capture
+        release []
+        = [not wrote] as int
+    ]
+
+    if [live_mode] [
+        watcher = ui.watch_inspection snapshot_path
+        if [not watcher] [
+            release []
+            = 1
+        ]
+        ui.inspection_changed watcher
+        load palette
+    ]
+
+    int next_check = SDL_GetTicks [] as int
+    int action = 0 sub 1
+    while [action ne 0] [
+        if [live_mode] [
+            int now = SDL_GetTicks [] as int
+            int until_check = next_check sub now
+            if [until_check le 0] [
+                next_check = now add 250
+                if [ui.inspection_changed watcher] [
+                    load palette
+                    if [not native.wake_redraw []] [
+                        release []
+                        = 1
+                    ]
+                ]
+            ]
+            if [not native.wait_ready 250] [ continue ]
+            if [not native.wake_event []] [
+                release []
+                = 1
+            ]
+            action = ui.step []
+        ] else [
+            action = ui.next_action []
+        ]
+        if [action le 0] [ continue ]
+        if [action eq reload] [ load palette ]
+        if [action eq previous and page gt 0] [
+            page = page sub 1
+            fill_page palette
+        ]
+        if [action eq next and [page add 1] mul page_size lt ui.inspection_count tree] [
+            page = page add 1
+            fill_page palette
+        ]
+        int i = 0
+        while [i lt page_size] [
+            if [action eq rows[i].button] [
+                ui.Record record = ui.inspection_at tree, [page mul page_size add i]
+                selected = record.id
+                fill_page palette
+                details record
+                break
+            ]
+            i = i add 1
+        ]
+    ]
+    bool failed = str.len [ui.error []] gt 0
+    if [failed] [ io.print [ui.error []] ]
+    release []
+    = failed as int
+]

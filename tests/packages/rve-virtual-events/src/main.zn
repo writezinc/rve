@@ -1,0 +1,143 @@
+use 'rve' as ui
+use '../../../../src/platform.zn' as native
+use '../../../../src/view.zn' as view
+
+extern fn SDL_PushEvent [ptr int event] int
+
+ptr int event = null
+
+fn pixels [int value] int [
+    if [value eq 0] [ = 0 ]
+    int mantissa = value
+    int exponent = 150
+    while [mantissa lt 8388608] [
+        mantissa = mantissa shl 1
+        exponent = exponent sub 1
+    ]
+    = [exponent shl 23] bor [mantissa band 8388607]
+]
+
+fn event_type [int kind] int [
+    int i = 0
+    while [i lt 32] [ event[i] = 0
+        i = i add 1 ]
+    event[0] = kind
+    event[4] = native.window_id []
+    = 0
+]
+
+fn click [int x, int y] bool [
+    event_type 1025
+    event[6] = 1
+    event[7] = pixels x
+    event[8] = pixels y
+    if [SDL_PushEvent event band 1 eq 0] [ = false ]
+    event[0] = 1026
+    = [SDL_PushEvent event band 1] ne 0
+]
+
+fn drag [int x, int from_y, int to_y] bool [
+    event_type 1025
+    event[6] = 1
+    event[7] = pixels x
+    event[8] = pixels from_y
+    if [SDL_PushEvent event band 1 eq 0] [ = false ]
+    event_type 1024
+    event[7] = pixels x
+    event[8] = pixels to_y
+    if [SDL_PushEvent event band 1 eq 0] [ = false ]
+    event_type 1026
+    event[6] = 1
+    event[7] = pixels x
+    event[8] = pixels to_y
+    = [SDL_PushEvent event band 1] ne 0
+]
+
+fn wheel_down [int x, int y] bool [
+    event_type 1027
+    event[7] = [pixels 1] bor [1 shl 31]
+    event[9] = pixels x
+    event[10] = pixels y
+    = [SDL_PushEvent event band 1] ne 0
+]
+
+fn wheel_fraction [int x, int y] bool [
+    event_type 1027
+    # IEEE-754 binary32 -0.02, less than one pixel after scaling.
+    event[7] = 0 sub 1130113270
+    event[9] = pixels x
+    event[10] = pixels y
+    = [SDL_PushEvent event band 1] ne 0
+]
+
+fn key [int code] bool [
+    event_type 768
+    event[7] = code
+    = [SDL_PushEvent event band 1] ne 0
+]
+
+fn main [] int [
+    event = sys.alloc 32
+    ptr int labels = sys.alloc 4
+    ptr str rows = sys.alloc 8
+    if [not event or not labels or not rows] [ = 1 ]
+    rows[0] = 'row 0'
+    rows[1] = 'row 1'
+    rows[2] = 'row 2'
+    rows[3] = 'row 3'
+    rows[4] = 'row 4'
+    rows[5] = 'row 5'
+    rows[6] = 'row 6'
+    rows[7] = 'row 7'
+    if [not ui.window 'Virtual events', 360, 320] [ = 2 ]
+    int first = ui.state_int 0
+    int viewport = ui.virtual_scroll 160, first, 4, 40
+    if [viewport eq 0] [ = 3 ]
+    int i = 0
+    while [i lt 4] [
+        labels[i] = ui.state_text ''
+        if [ui.text_from labels[i] eq 0] [ = 4 ]
+        i = i add 1
+    ]
+    ui.end []
+    int checkpoint = ui.button 'Checkpoint'
+    if [not ui.update_virtual_text_rows labels, 4, rows, 8, 0] [ = 5 ]
+    if [not ui.show []] [ = 6 ]
+    ui.Rect area = ui.bounds viewport
+    ui.Rect button = ui.bounds checkpoint
+    int x = area.x add 2
+    int y = area.y add area.h sub 4
+    int bx = button.x add 2
+    int by = button.y add 2
+    if [not wheel_fraction bx, by or not wheel_fraction x, y or not click bx, by] [ = 28 ]
+    if [ui.next_action [] ne checkpoint or ui.get_int first ne 0] [ = 29 ]
+    if [not wheel_down x, y or not click bx, by] [ = 7 ]
+    if [ui.next_action [] ne checkpoint or ui.get_int first ne 1] [ = 8 ]
+    if [not ui.update_virtual_text_rows labels, 4, rows, 8, [ui.get_int first]] [ = 9 ]
+    if [not str.eq [ui.get_text labels[0]], 'row 1'] [ = 10 ]
+    if [not click x, y or not key native.key_page_down or not click bx, by] [ = 11 ]
+    if [ui.next_action [] ne checkpoint or ui.get_int first ne 4] [ = 12 ]
+    if [not ui.update_virtual_text_rows labels, 4, rows, 8, [ui.get_int first]] [ = 13 ]
+    if [not str.eq [ui.get_text labels[3]], 'row 7'] [ = 14 ]
+    if [not click x, y or not key native.key_home or not click bx, by] [ = 15 ]
+    if [ui.next_action [] ne checkpoint or ui.get_int first ne 0] [ = 16 ]
+    if [not click x, y or not key native.key_end or not click bx, by] [ = 17 ]
+    if [ui.next_action [] ne checkpoint or ui.get_int first ne 4] [ = 18 ]
+    if [not click x, y or not key native.key_up_arrow or not click bx, by] [ = 19 ]
+    if [ui.next_action [] ne checkpoint or ui.get_int first ne 3] [ = 20 ]
+    if [not click x, y or not key native.key_down_arrow or not click bx, by] [ = 21 ]
+    if [ui.next_action [] ne checkpoint or ui.get_int first ne 4] [ = 22 ]
+    ui.Rect thumb = view.scrollbar_thumb viewport
+    if [thumb.h le 0] [ = 23 ]
+    int track_x = area.x add area.w sub 2
+    if [not drag track_x, [thumb.y add thumb.h sub 2], area.y or not click bx, by] [ = 24 ]
+    if [ui.next_action [] ne checkpoint or ui.get_int first ne 0] [ = 25 ]
+    thumb = view.scrollbar_thumb viewport
+    if [not drag track_x, [thumb.y add 2], [area.y add area.h] or not click bx, by] [ = 26 ]
+    if [ui.next_action [] ne checkpoint or ui.get_int first ne 4] [ = 27 ]
+    ui.close []
+    sys.free rows
+    sys.free labels
+    sys.free event
+    = 0
+]

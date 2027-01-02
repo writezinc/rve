@@ -1,0 +1,297 @@
+use 'rve' as ui
+use './calculator.zn' as calc
+use './format.zn' as format
+use './history.zn' as history
+
+int expression = 0
+int result = 0
+bool showing_result = false
+ptr history.History entries = null
+ptr int history_labels = null
+ptr int history_buttons = null
+int history_notice = 0
+
+fn refresh_history [] int [
+    int i = 0
+    while [i lt 5] [
+        bool visible = i lt history.count entries
+        ui.set_button_visible history_buttons[i], visible
+        if [visible] [
+            str partial = str.concat [history.expression entries, i], ' = '
+            if [not partial] [ ui.set_text history_notice, 'History display unavailable'
+                = 0 ]
+            str label = str.concat partial, [history.result entries, i]
+            sys.free partial
+            if [not label] [ ui.set_text history_notice, 'History display unavailable'
+                = 0 ]
+            ui.set_text history_labels[i], label
+            sys.free label
+        ]
+        i = i add 1
+    ]
+    = 0
+]
+
+fn close_extra [] int [
+    history.close entries
+    if [history_labels] [ sys.free history_labels ]
+    if [history_buttons] [ sys.free history_buttons ]
+    = 0
+]
+
+fn calculate [] bool [
+    if [not calc.evaluate [ui.get_text expression]] [
+        ui.set_text result, [calc.error []]
+        showing_result = false
+        = false
+    ]
+    str output = format.number [calc.result []]
+    if [not output] [
+        ui.set_text result, 'Out of memory'
+        = false
+    ]
+    ui.set_text result, output
+    if [history.push entries, [ui.get_text expression], output] [
+        ui.set_text history_notice, ''
+        refresh_history []
+    ] else [ ui.set_text history_notice, 'Could not save history' ]
+    sys.free output
+    showing_result = true
+    = true
+]
+
+# Apply unary operations to the current expression or the last exact answer.
+fn apply_unary [int kind] int [
+    str original = ui.get_text expression
+    if [showing_result] [ original = 'Ans' ]
+    if [str.len original eq 0] [ ui.set_text result, 'Enter an expression'
+        = 0 ]
+    str leading = '('
+    str trailing = ')^2'
+    if [kind eq 23] [ leading = 'sqrt('
+        trailing = ')' ]
+    if [kind eq 25] [ leading = '1/('
+        trailing = ')' ]
+    if [kind eq 26] [ leading = '-('
+        trailing = ')' ]
+    if [str.len original add str.len leading add str.len trailing gt 256] [ ui.set_text result, 'Expression too long'
+        = 0 ]
+    str partial = str.concat leading, original
+    if [not partial] [ ui.set_text result, 'Out of memory'
+        = 0 ]
+    str next = str.concat partial, trailing
+    sys.free partial
+    if [not next] [ ui.set_text result, 'Out of memory'
+        = 0 ]
+    ui.set_text expression, next
+    bool updated = str.eq [ui.get_text expression], next
+    sys.free next
+    if [not updated] [ ui.set_text result, 'Out of memory'
+        = 0 ]
+    calculate []
+    = 0
+]
+
+fn append [str value] int [
+    str previous = ui.get_text expression
+    if [showing_result] [
+        previous = ''
+        if [str.eq value, '+' or str.eq value, '-' or str.eq value, '*' or str.eq value, '/' or str.eq value, '%' or str.eq value, '^'] [ previous = 'Ans' ]
+    ]
+    if [str.len previous add str.len value gt 256] [
+        ui.set_text result, 'Expression too long'
+        = 0
+    ]
+    str next = str.concat previous, value
+    if [not next] [ ui.set_text result, 'Out of memory'
+        = 0 ]
+    ui.set_text expression, next
+    sys.free next
+    if [showing_result] [ ui.set_text result, '' ]
+    showing_result = false
+    = 0
+]
+
+# Remove one UTF-8 code point from the end rather than splitting its bytes.
+fn backspace [] int [
+    str previous = ui.get_text expression
+    int end = str.len previous
+    if [end eq 0] [ = 0 ]
+    int start = end sub 1
+    while [start gt 0] [
+        int byte = str.at previous, start
+        if [[byte band 192] ne 128] [ break ]
+        start = start sub 1
+    ]
+    str next = str.slice previous, 0, start
+    if [not next] [ ui.set_text result, 'Out of memory'
+        = 0 ]
+    ui.set_text expression, next
+    sys.free next
+    ui.set_text result, ''
+    showing_result = false
+    = 0
+]
+
+fn main [] int [
+    if [not ui.window 'Zinc Calculator', 420, 850] [ = 1 ]
+    ui.minimum_size 360, 780
+    ui.Theme palette = ui.dark []
+    ui.set_theme palette
+    ui.heading 'Calculator'
+    ui.caption 'Enter an expression or use the keypad.'
+    expression = ui.state_text ''
+    result = ui.state_text ''
+    int input = ui.input expression, 'e.g. (12 + 3) / 5'
+    ui.set_accessible_name input, 'Expression'
+    ui.caption 'Result'
+    ui.text_from result
+    ptr str keys = sys.alloc 27
+    ptr int buttons = sys.alloc 27
+    entries = history.create []
+    history_labels = sys.alloc 5
+    history_buttons = sys.alloc 5
+    if [not keys or not buttons or not entries or not history_labels or not history_buttons] [ ui.close []
+        if [keys] [ sys.free keys ]
+        if [buttons] [ sys.free buttons ]
+        close_extra []
+        = 1 ]
+    keys[0] = 'C'
+    keys[1] = '('
+    keys[2] = ')'
+    keys[3] = 'Back'
+    keys[4] = '7'
+    keys[5] = '8'
+    keys[6] = '9'
+    keys[7] = '/'
+    keys[8] = '4'
+    keys[9] = '5'
+    keys[10] = '6'
+    keys[11] = '*'
+    keys[12] = '1'
+    keys[13] = '2'
+    keys[14] = '3'
+    keys[15] = '-'
+    keys[16] = '0'
+    keys[17] = '.'
+    keys[18] = '='
+    keys[19] = '+'
+    keys[20] = '%'
+    keys[21] = 'Ans'
+    keys[22] = '^'
+    keys[23] = 'sqrt'
+    keys[24] = 'x²'
+    keys[25] = '1/x'
+    keys[26] = '+/-'
+    int i = 0
+    while [i lt 27] [
+        if [i mod 4 eq 0] [ ui.row [] ]
+        buttons[i] = ui.button keys[i]
+        if [buttons[i] eq 0] [ ui.close []
+            sys.free buttons
+            sys.free keys
+            close_extra []
+            = 1 ]
+        if [i ne 18] [ ui.set_button_style buttons[i], [ui.secondary palette] ]
+        if [i mod 4 eq 3 or i eq 26] [ ui.end [] ]
+        i = i add 1
+    ]
+    ui.caption 'History — select a result to reuse'
+    history_notice = ui.state_text ''
+    ui.text_from history_notice
+    int history_view = ui.scroll 140
+    if [history_view eq 0] [ ui.close []
+        sys.free buttons
+        sys.free keys
+        close_extra []
+        = 1 ]
+    i = 0
+    while [i lt 5] [
+        history_labels[i] = ui.state_text ''
+        history_buttons[i] = ui.button_from history_labels[i]
+        if [history_labels[i] eq 0 or history_buttons[i] eq 0] [ ui.close []
+            sys.free buttons
+            sys.free keys
+            close_extra []
+            = 1 ]
+        ui.set_button_visible history_buttons[i], false
+        ui.set_button_align_start history_buttons[i], true
+        ui.set_button_style history_buttons[i], [ui.secondary palette]
+        i = i add 1
+    ]
+    ui.end []
+    if [not ui.show []] [ ui.close []
+        sys.free buttons
+        sys.free keys
+        close_extra []
+        = 1 ]
+    ui.focus_element input
+    str capture = process.env 'RVE_CALCULATOR_CAPTURE'
+    if [capture and str.len capture gt 0] [
+        ui.set_text expression, '(12 + 3) / 5'
+        bool ok = calculate []
+        if [not str.eq [ui.get_text result], '3'] [ ok = false ]
+        if [ok] [ ok = ui.snapshot capture ]
+        ui.close []
+        sys.free buttons
+        sys.free keys
+        close_extra []
+        = [not ok] as int
+    ]
+    int last_revision = ui.version expression
+    int action = ui.step []
+    while [action ne 0] [
+        if [ui.version expression ne last_revision] [
+            ui.set_text result, ''
+            showing_result = false
+            str current = ui.get_text expression
+            int n = str.len current
+            if [n gt 0] [
+                if [str.at current, [n sub 1] eq 61] [
+                    str trimmed = str.slice current, 0, [n sub 1]
+                    if [trimmed] [
+                        ui.set_text expression, trimmed
+                        sys.free trimmed
+                        calculate []
+                    ]
+                ]
+            ]
+        ]
+        if [ui.last_key [] eq 27] [ ui.set_text expression, ''
+            ui.set_text result, ''
+            showing_result = false
+            ui.focus_element input ]
+        if [ui.last_key [] eq 13 and ui.focused [] eq input] [ calculate [] ]
+        i = 0
+        while [i lt 27] [
+            if [action eq buttons[i]] [
+                if [i eq 0] [ ui.set_text expression, ''
+                    ui.set_text result, ''
+                    showing_result = false ]
+                if [i eq 3] [ backspace [] ]
+                if [i eq 18] [ calculate [] ]
+                if [i ge 23] [ apply_unary i ]
+                if [i ne 0 and i ne 3 and i ne 18 and i lt 23] [ append keys[i] ]
+            ]
+            i = i add 1
+        ]
+        i = 0
+        while [i lt history.count entries] [
+            if [action eq history_buttons[i]] [
+                ui.set_text expression, [history.result entries, i]
+                ui.set_text result, ''
+                showing_result = false
+                ui.focus_element input
+            ]
+            i = i add 1
+        ]
+        last_revision = ui.version expression
+        action = ui.step []
+    ]
+    bool failed = str.len [ui.error []] gt 0
+    ui.close []
+    sys.free buttons
+    sys.free keys
+    close_extra []
+    = failed as int
+]

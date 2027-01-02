@@ -1,0 +1,332 @@
+# Experimental offscreen Vulkan canvas for 64-bit Linux. Vulkan owns the
+# buffer and executes the clear and rectangle commands. The host-visible
+# buffer is mapped after queue completion for testing or presentation.
+link 'vulkan'
+
+extern fn calloc [long count, long size] ptr char
+extern fn free [ptr char p] int
+extern fn vkCreateInstance [ptr char info, ptr char allocator, ptr char instance] int
+extern fn vkDestroyInstance [ptr char instance, ptr char allocator] int
+extern fn vkEnumeratePhysicalDevices [ptr char instance, ptr int count, ptr char devices] int
+extern fn vkGetPhysicalDeviceQueueFamilyProperties [ptr char device, ptr int count, ptr char properties] int
+extern fn vkGetPhysicalDeviceMemoryProperties [ptr char device, ptr char properties] int
+extern fn vkCreateDevice [ptr char physical, ptr char info, ptr char allocator, ptr char device] int
+extern fn vkDestroyDevice [ptr char device, ptr char allocator] int
+extern fn vkGetDeviceQueue [ptr char device, int family, int index, ptr char queue] int
+extern fn vkCreateBuffer [ptr char device, ptr char info, ptr char allocator, ptr char buffer] int
+extern fn vkDestroyBuffer [ptr char device, ptr char buffer, ptr char allocator] int
+extern fn vkGetBufferMemoryRequirements [ptr char device, ptr char buffer, ptr char requirements] int
+extern fn vkAllocateMemory [ptr char device, ptr char info, ptr char allocator, ptr char memory] int
+extern fn vkFreeMemory [ptr char device, ptr char memory, ptr char allocator] int
+extern fn vkBindBufferMemory [ptr char device, ptr char buffer, ptr char memory, long offset] int
+extern fn vkMapMemory [ptr char device, ptr char memory, long offset, long size, int flags, ptr char data] int
+extern fn vkUnmapMemory [ptr char device, ptr char memory] int
+extern fn vkCreateCommandPool [ptr char device, ptr char info, ptr char allocator, ptr char pool] int
+extern fn vkDestroyCommandPool [ptr char device, ptr char pool, ptr char allocator] int
+extern fn vkAllocateCommandBuffers [ptr char device, ptr char info, ptr char command] int
+extern fn vkResetCommandPool [ptr char device, ptr char pool, int flags] int
+extern fn vkBeginCommandBuffer [ptr char command, ptr char info] int
+extern fn vkEndCommandBuffer [ptr char command] int
+extern fn vkCmdFillBuffer [ptr char command, ptr char buffer, long offset, long size, int value] int
+extern fn vkCmdPipelineBarrier [ptr char command, int source_stage, int destination_stage, int flags, int memory_count, ptr char barriers, int buffer_count, ptr char buffers, int image_count, ptr char images] int
+extern fn vkQueueSubmit [ptr char queue, int count, ptr char info, ptr char fence] int
+extern fn vkQueueWaitIdle [ptr char queue] int
+
+ptr char instance = null
+ptr char physical = null
+ptr char device = null
+ptr char queue = null
+ptr char buffer = null
+ptr char memory = null
+ptr char pool = null
+ptr char command = null
+ptr char mapped = null
+int width = 0
+int height = 0
+int family = 0
+int last_error = 0
+bool recording = false
+bool ready = false
+
+fn zero [int bytes] ptr char [ = calloc 1, bytes ]
+fn put [ptr char p, int byte, int value] int [
+    ptr int words = p as ptr int
+    words[byte div 4] = value
+    = 0
+]
+fn pointer [ptr char p, int byte, ptr char value] int [
+    ptr ptr char words = p as ptr ptr char
+    words[byte div 8] = value
+    = 0
+]
+fn read_pointer [ptr char p] ptr char [
+    ptr ptr char words = p as ptr ptr char
+    = words[0]
+]
+pub fn error [] int [ = last_error ]
+
+pub fn close [] int [
+    if [queue] [ vkQueueWaitIdle queue ]
+    if [mapped] [ vkUnmapMemory device, memory ]
+    if [pool] [ vkDestroyCommandPool device, pool, null ]
+    if [buffer] [ vkDestroyBuffer device, buffer, null ]
+    if [memory] [ vkFreeMemory device, memory, null ]
+    if [device] [ vkDestroyDevice device, null ]
+    if [instance] [ vkDestroyInstance instance, null ]
+    instance = null
+    physical = null
+    device = null
+    queue = null
+    buffer = null
+    memory = null
+    pool = null
+    command = null
+    mapped = null
+    width = 0
+    height = 0
+    recording = false
+    ready = false
+    = 0
+]
+
+fn fail [int status] bool [
+    last_error = status
+    close []
+    = false
+]
+
+pub fn open [int w, int h] bool [
+    if [instance or w le 0 or h le 0 or w gt 4096 or h gt 4096] [ = false ]
+    last_error = 0
+    ptr char info = zero 512
+    ptr char out = zero 16
+    ptr int count = [zero 4] as ptr int
+    if [not info or not out or not count] [
+        if [info] [ free info ]
+        if [out] [ free out ]
+        if [count] [ free [count as ptr char] ]
+        = fail [0 sub 1000]
+    ]
+    put info, 0, 1
+    int status = vkCreateInstance info, null, out
+    instance = read_pointer out
+    if [status eq 0] [ status = vkEnumeratePhysicalDevices instance, count, null ]
+    if [status eq 0 and count[0] gt 0 and count[0] le 64] [
+        ptr char devices = zero [count[0] mul 8]
+        if [devices] [
+            status = vkEnumeratePhysicalDevices instance, count, devices
+            physical = read_pointer devices
+            free devices
+        ] else [ status = 0 sub 1000 ]
+    ] else [ if [status eq 0] [ status = 0 sub 1001 ] ]
+    if [status eq 0] [
+        count[0] = 0
+        vkGetPhysicalDeviceQueueFamilyProperties physical, count, null
+        if [count[0] le 0 or count[0] gt 256] [ status = 0 sub 1002 ]
+        else [
+            ptr char props = zero [count[0] mul 24]
+            if [not props] [ status = 0 sub 1000 ]
+            else [
+                vkGetPhysicalDeviceQueueFamilyProperties physical, count, props
+                ptr int words = props as ptr int
+                family = 0
+                while [family lt count[0]] [
+                    if [[words[family mul 6] band 1] ne 0 and words[[family mul 6] add 1] gt 0] [ break ]
+                    family = family add 1
+                ]
+                if [family eq count[0]] [ status = 0 sub 1002 ]
+                free props
+            ]
+        ]
+    ]
+    if [status eq 0] [
+        ptr char qinfo = zero 48
+        ptr char priority = zero 4
+        if [not qinfo or not priority] [ status = 0 sub 1000 ]
+        else [
+            put priority, 0, 1065353216
+            put qinfo, 0, 2
+            put qinfo, 20, family
+            put qinfo, 24, 1
+            pointer qinfo, 32, priority
+            put info, 0, 3
+            put info, 20, 1
+            pointer info, 24, qinfo
+            status = vkCreateDevice physical, info, null, out
+            if [status eq 0] [ device = read_pointer out ]
+        ]
+        if [qinfo] [ free qinfo ]
+        if [priority] [ free priority ]
+    ]
+    if [status eq 0] [
+        vkGetDeviceQueue device, family, 0, out
+        queue = read_pointer out
+        free info
+        info = zero 512
+        if [not info] [ status = 0 sub 1000 ]
+    ]
+    if [status eq 0] [
+        put info, 0, 12
+        put info, 24, [w mul h mul 4]
+        put info, 32, 3
+        status = vkCreateBuffer device, info, null, out
+        if [status eq 0] [ buffer = read_pointer out ]
+    ]
+    if [status eq 0] [
+        ptr char req = zero 32
+        ptr char props = zero 1024
+        if [not req or not props] [ status = 0 sub 1000 ]
+        else [
+            vkGetBufferMemoryRequirements device, buffer, req
+            vkGetPhysicalDeviceMemoryProperties physical, props
+            ptr int requirements = req as ptr int
+            ptr int types = props as ptr int
+            int index = 0
+            while [index lt types[0]] [
+                if [[requirements[4] band [1 shl index]] ne 0 and [types[[index mul 2] add 1] band 6] eq 6] [ break ]
+                index = index add 1
+            ]
+            if [index ge types[0]] [ status = 0 sub 1003 ]
+            else [
+                put info, 0, 5
+                put info, 16, requirements[0]
+                put info, 20, requirements[1]
+                put info, 24, index
+                status = vkAllocateMemory device, info, null, out
+                if [status eq 0] [ memory = read_pointer out ]
+            ]
+        ]
+        if [req] [ free req ]
+        if [props] [ free props ]
+    ]
+    if [status eq 0] [ status = vkBindBufferMemory device, buffer, memory, 0 ]
+    if [status eq 0] [
+        status = vkMapMemory device, memory, 0, [w mul h mul 4], 0, out
+        if [status eq 0] [ mapped = read_pointer out ]
+    ]
+    if [status eq 0] [
+        free info
+        info = zero 512
+        if [not info] [ status = 0 sub 1000 ]
+    ]
+    if [status eq 0] [
+        put info, 0, 39
+        put info, 20, family
+        status = vkCreateCommandPool device, info, null, out
+        if [status eq 0] [ pool = read_pointer out ]
+    ]
+    if [status eq 0] [
+        free info
+        info = zero 512
+        if [not info] [ status = 0 sub 1000 ]
+    ]
+    if [status eq 0] [
+        put info, 0, 40
+        pointer info, 16, pool
+        put info, 28, 1
+        status = vkAllocateCommandBuffers device, info, out
+        if [status eq 0] [ command = read_pointer out ]
+    ]
+    if [info] [ free info ]
+    free out
+    free [count as ptr char]
+    if [status ne 0] [ = fail status ]
+    width = w
+    height = h
+    = true
+]
+
+# Packed pixels are 0xAARRGGBB, stored as BGRA bytes on little-endian Linux.
+pub fn begin [int color] bool [
+    if [not command or recording] [ = false ]
+    ready = false
+    int status = vkResetCommandPool device, pool, 0
+    ptr char info = zero 32
+    if [not info] [ last_error = 0 sub 1000 = false ]
+    put info, 0, 42
+    if [status eq 0] [ status = vkBeginCommandBuffer command, info ]
+    free info
+    if [status ne 0] [ last_error = status = false ]
+    vkCmdFillBuffer command, buffer, 0, [width mul height mul 4], color
+    recording = true
+    = true
+]
+
+# Transfer writes may overlap. Make each fill visible before another fill
+# and before the CPU reads the coherent mapping after queue completion.
+fn barrier [int stage, int access] int [
+    ptr char b = zero 32
+    if [not b] [ = 0 ]
+    put b, 0, 46
+    put b, 16, 4096
+    put b, 20, access
+    vkCmdPipelineBarrier command, 4096, stage, 0, 1, b, 0, null, 0, null
+    free b
+    = 1
+]
+
+pub fn rect [int x, int y, int w, int h, int color] bool [
+    if [not recording or w le 0 or h le 0] [ = false ]
+    if [x lt 0] [ w = w add x x = 0 ]
+    if [y lt 0] [ h = h add y y = 0 ]
+    if [x ge width or y ge height or w le 0 or h le 0] [ = true ]
+    if [w gt width sub x] [ w = width sub x ]
+    if [h gt height sub y] [ h = height sub y ]
+    if [not barrier 4096, 4096] [ last_error = 0 sub 1000
+        = false ]
+    if [x eq 0 and w eq width] [
+        vkCmdFillBuffer command, buffer, [y mul width mul 4], [h mul width mul 4], color
+        = true
+    ]
+    int row = 0
+    while [row lt h] [
+        vkCmdFillBuffer command, buffer, [[[y add row] mul width add x] mul 4], [w mul 4], color
+        row = row add 1
+    ]
+    = true
+]
+
+pub fn finish [] bool [
+    if [not recording] [ = false ]
+    if [not barrier 16384, 8192] [ last_error = 0 sub 1000
+        = false ]
+    int status = vkEndCommandBuffer command
+    ptr char submit = zero 80
+    ptr char commands = zero 8
+    if [not submit or not commands] [
+        if [submit] [ free submit ]
+        if [commands] [ free commands ]
+        recording = false
+        last_error = 0 sub 1000
+        = false
+    ]
+    pointer commands, 0, command
+    put submit, 0, 4
+    put submit, 40, 1
+    pointer submit, 48, commands
+    if [status eq 0] [ status = vkQueueSubmit queue, 1, submit, null ]
+    if [status eq 0] [ status = vkQueueWaitIdle queue ]
+    free commands
+    free submit
+    recording = false
+    last_error = status
+    ready = status eq 0
+    = status eq 0
+]
+
+pub fn pixel [int x, int y] int [
+    if [not mapped or not ready or recording or x lt 0 or y lt 0 or x ge width or y ge height] [ = 0 ]
+    ptr int pixels = mapped as ptr int
+    = pixels[[y mul width] add x]
+]
+
+# Borrowed until close. Queue completion and host visibility are guaranteed
+# only after finish succeeds. A caller must not write to the mapped buffer.
+pub fn pixels [] ptr int [
+    if [not ready or recording] [ = null ]
+    = mapped as ptr int
+]
+
+pub fn canvas_width [] int [ = width ]
+pub fn canvas_height [] int [ = height ]
+pub fn is_recording [] bool [ = recording ]

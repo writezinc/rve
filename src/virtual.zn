@@ -1,0 +1,107 @@
+# Helpers for fixed-height virtual lists. Ranges are zero-based and half-open.
+use './reactive.zn' as state
+pub struct VisibleRange [
+    pub int first
+    pub int end
+]
+
+# Each side of the overlap can contribute one interval. Empty intervals have
+# equal endpoints. Invalid input is reported explicitly and has empty output.
+pub struct RangeDelta [
+    pub bool valid
+    pub VisibleRange added_before
+    pub VisibleRange added_after
+    pub VisibleRange removed_before
+    pub VisibleRange removed_after
+]
+
+# Clamp a logical first row so a fixed-size window stays within the dataset.
+# Empty data or invalid dimensions produce an empty range.
+pub fn virtual_window [int total, int capacity, int first] VisibleRange [
+    if [total le 0 or capacity le 0] [ = VisibleRange [0, 0] ]
+    int maximum = 0
+    if [total gt capacity] [ maximum = total sub capacity ]
+    if [first lt 0] [ first = 0 ]
+    if [first gt maximum] [ first = maximum ]
+    int available = total sub first
+    if [available gt capacity] [ available = capacity ]
+    = VisibleRange [first, [first add available]]
+]
+
+pub fn virtual_range_delta [VisibleRange previous, VisibleRange current] RangeDelta [
+    VisibleRange empty = VisibleRange [0, 0]
+    RangeDelta delta = RangeDelta [false, empty, empty, empty, empty]
+    if [previous.first lt 0 or previous.end lt previous.first or current.first lt 0 or current.end lt current.first] [ = delta ]
+    delta.valid = true
+    if [previous.end le current.first or current.end le previous.first] [
+        delta.added_before = current
+        delta.removed_before = previous
+        = delta
+    ]
+    if [current.first lt previous.first] [ delta.added_before = VisibleRange [current.first, previous.first] ]
+    if [current.end gt previous.end] [ delta.added_after = VisibleRange [previous.end, current.end] ]
+    if [previous.first lt current.first] [ delta.removed_before = VisibleRange [previous.first, current.first] ]
+    if [previous.end gt current.end] [ delta.removed_after = VisibleRange [current.end, previous.end] ]
+    = delta
+]
+
+# Returns the visible rows plus overscan on each side. Invalid dimensions or
+# an empty list yield an empty range. Calculations avoid overflowing even
+# when the viewport extends beyond the maximum signed coordinate.
+pub fn visible_rows [int total, int row_height, int offset, int viewport_height, int overscan] VisibleRange [
+    VisibleRange result = VisibleRange [0, 0]
+    if [total le 0 or row_height le 0 or viewport_height le 0] [ = result ]
+    if [offset lt 0] [ offset = 0 ]
+    if [overscan lt 0] [ overscan = 0 ]
+    int start = offset div row_height
+    if [start ge total] [ = VisibleRange [total, total] ]
+    int whole = viewport_height div row_height
+    int remainder = viewport_height mod row_height
+    int leading = offset mod row_height
+    int end = total
+    int available = total sub start
+    if [whole lt available] [
+        end = start add whole
+        if [leading ne 0 or remainder ne 0] [ end = end add 1 ]
+        if [remainder gt row_height sub leading and end lt total] [ end = end add 1 ]
+    ]
+    if [overscan ge start] [ start = 0 ] else [ start = start sub overscan ]
+    if [overscan ge total sub end] [ end = total ] else [ end = end add overscan ]
+    = VisibleRange [start, end]
+]
+
+# Resolve a reusable slot to its row. Consecutive rows map to row mod capacity,
+# so unchanged rows keep their slot when the range moves. Returns -1 for an
+# unused slot or an invalid range, including a range larger than capacity.
+pub fn visible_slot_row [VisibleRange range, int capacity, int slot] int [
+    if [capacity le 0 or slot lt 0 or slot ge capacity or range.first lt 0 or range.end lt range.first] [ = 0 sub 1 ]
+    if [range.end sub range.first gt capacity] [ = 0 sub 1 ]
+    int first_slot = range.first mod capacity
+    int distance = 0
+    if [slot ge first_slot] [ distance = slot sub first_slot ]
+    else [ distance = capacity sub first_slot add slot ]
+    if [distance ge range.end sub range.first] [ = 0 sub 1 ]
+    = range.first add distance
+]
+
+# Update a caller-owned pool of text bindings from consecutive row strings.
+# Remaining slots are cleared. Bindings and values are borrowed; state keeps
+# its own copies. Invalid inputs or allocation failure leave all values intact.
+fn update_virtual_text_slice [ptr int bindings, int capacity, ptr str values, int offset, int count] bool [
+    = state.set_text_pool bindings, capacity, values, offset, count
+]
+
+pub fn update_virtual_text [ptr int bindings, int capacity, ptr str values, int count] bool [
+    = update_virtual_text_slice bindings, capacity, values, 0, count
+]
+
+# Populate the pool directly from a slice of an existing row array. Values
+# outside [first, total) are never read, and unused pool bindings are cleared.
+pub fn update_virtual_text_rows [ptr int bindings, int capacity, ptr str rows, int total, int first] bool [
+    if [total lt 0 or first lt 0 or first gt total] [ = false ]
+    if [total gt 0 and not rows] [ = false ]
+    if [capacity le 0 or capacity gt 1024] [ = false ]
+    int count = total sub first
+    if [count gt capacity] [ count = capacity ]
+    = update_virtual_text_slice bindings, capacity, rows, first, count
+]

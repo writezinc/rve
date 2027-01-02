@@ -1,0 +1,930 @@
+# SDL3's 64-bit little-endian Linux ABI. Zinc FFI widens narrow integer
+# arguments and results, so mask SDL's C bool returns before checking them.
+use './label.zn' as label
+link 'SDL3'
+link 'pangocairo-1.0'
+link 'pango-1.0'
+link 'gobject-2.0'
+link 'cairo'
+link 'm'
+
+extern fn ldexp [float fraction, int exponent] float
+extern fn SDL_InitSubSystem [int flags] int
+extern fn SDL_QuitSubSystem [int flags] int
+extern fn SDL_GetError [] str
+extern fn SDL_GetHint [str name] str
+extern fn SDL_SetHint [str name, str value] int
+extern fn SDL_ResetHint [str name] int
+extern fn SDL_CreateWindow [str title, int width, int height, long flags] ptr char
+extern fn SDL_DestroyWindow [ptr char window] int
+extern fn SDL_GetWindowID [ptr char window] int
+extern fn SDL_GetWindowFlags [ptr char window] long
+extern fn SDL_GetWindowSize [ptr char window, ptr int width, ptr int height] int
+extern fn SDL_SetWindowMinimumSize [ptr char window, int width, int height] int
+extern fn SDL_CreateRenderer [ptr char window, str name] ptr char
+extern fn SDL_DestroyRenderer [ptr char renderer] int
+extern fn SDL_GetRenderOutputSize [ptr char renderer, ptr int width, ptr int height] int
+extern fn SDL_ConvertEventToRenderCoordinates [ptr char renderer, ptr int event] int
+extern fn SDL_SetRenderDrawColor [ptr char renderer, int r, int g, int b, int a] int
+extern fn SDL_GetRenderDrawBlendMode [ptr char renderer, ptr int mode] int
+extern fn SDL_SetRenderDrawBlendMode [ptr char renderer, int mode] int
+extern fn SDL_RenderClear [ptr char renderer] int
+extern fn SDL_RenderFillRect [ptr char renderer, ptr int rect] int
+extern fn SDL_RenderRect [ptr char renderer, ptr int rect] int
+extern fn SDL_RenderLines [ptr char renderer, ptr int points, int count] int
+extern fn SDL_SetRenderClipRect [ptr char renderer, ptr int rect] int
+extern fn SDL_RenderPresent [ptr char renderer] int
+extern fn SDL_RenderReadPixels [ptr char renderer, ptr int rect] ptr char
+extern fn SDL_SaveBMP [ptr char surface, str path] int
+extern fn SDL_DestroySurface [ptr char surface] int
+extern fn SDL_WaitEvent [ptr int event] int
+extern fn SDL_WaitEventTimeout [ptr int event, int milliseconds] int
+extern fn SDL_HasEvent [int kind] int
+extern fn SDL_PushEvent [ptr int event] int
+extern fn SDL_RegisterEvents [int count] int
+extern fn SDL_StartTextInput [ptr char window] int
+extern fn SDL_StopTextInput [ptr char window] int
+extern fn SDL_ClearComposition [ptr char window] int
+extern fn SDL_SetTextInputArea [ptr char window, ptr int rect, int cursor] int
+
+pub int quit = 1
+pub int redraw = 2
+pub int mouse_down = 3
+pub int mouse_up = 4
+pub int mouse_move = 5
+pub int key_down = 6
+pub int text_entered = 7
+pub int focus_lost = 8
+pub int mouse_leave = 9
+pub int text_editing = 10
+pub int wake = 11
+pub int mouse_wheel = 12
+pub int key_return = 13
+pub int key_escape = 27
+pub int key_backspace = 8
+pub int key_tab = 9
+pub int key_space = 32
+pub int key_delete = 127
+pub int key_home = 1073741898
+pub int key_page_up = 1073741899
+pub int key_end = 1073741901
+pub int key_page_down = 1073741902
+pub int key_right = 1073741903
+pub int key_left = 1073741904
+pub int key_down_arrow = 1073741905
+pub int key_up_arrow = 1073741906
+pub int mod_shift = 3
+pub int mod_ctrl = 192
+
+int sdl_video = 32
+int sdl_blend = 1
+int sdl_window_resizable = 32
+int sdl_window_input_focus = 512
+int sdl_quit = 256
+int sdl_window_shown = 514
+int sdl_window_exposed = 516
+int sdl_window_resized = 518
+int sdl_window_pixel_size_changed = 519
+int sdl_window_restored = 523
+int sdl_window_mouse_leave = 525
+int sdl_window_focus_gained = 526
+int sdl_window_focus_lost = 527
+int sdl_window_close_requested = 528
+int sdl_window_display_scale_changed = 532
+int sdl_key_down = 768
+int sdl_text_editing = 770
+int sdl_text_input = 771
+int sdl_mouse_motion = 1024
+int sdl_mouse_button_down = 1025
+int sdl_mouse_button_up = 1026
+int sdl_mouse_wheel = 1027
+int sdl_wheel_flipped = 1
+int sdl_render_device_reset = 8193
+# "RVE!" distinguishes the main-thread wake from adapter events.
+int sdl_local_wake_code = 1381385505
+str ime_hint = 'SDL_IME_IMPLEMENTED_UI'
+
+struct RveSdlTextEvent [
+    int kind
+    int reserved
+    int timestamp_low
+    int timestamp_high
+    int window
+    str text
+    int edit_start
+    int edit_length
+]
+
+ptr char g_window = null
+ptr char g_renderer = null
+ptr char g_canvas_texture = null
+int g_device_generation = 1
+int g_canvas_width = 0
+int g_canvas_height = 0
+ptr int g_event = null
+ptr int g_rect = null
+ptr int g_width = null
+ptr int g_height = null
+bool g_video = false
+bool g_wake_registered = false
+int g_wake_event = 0
+bool g_local_wake_pending = false
+bool g_text_enabled = false
+bool g_set_ime_hint = false
+int g_x = 0
+int g_y = 0
+int g_button = 0
+float g_wheel_x = 0.0
+float g_wheel_y = 0.0
+int g_key = 0
+int g_modifiers = 0
+bool g_repeat = false
+bool g_clipped = false
+int g_clip_left = 0
+int g_clip_top = 0
+int g_clip_right = 0
+int g_clip_bottom = 0
+str g_text = ''
+int g_edit_start = 0
+int g_edit_length = 0
+
+pub fn open [str title, int width, int height] bool [
+    if [width le 0 or height le 0] [ = false ]
+    close []
+    # Draw preedit in RVE while leaving candidate suggestions to the OS.
+    if [not SDL_GetHint ime_hint] [
+        g_set_ime_hint = [[SDL_SetHint ime_hint, 'composition'] band 1] ne 0
+    ]
+    if [[[SDL_InitSubSystem sdl_video] band 1] eq 0] [
+        close []
+        = false
+    ]
+    g_video = true
+    g_window = SDL_CreateWindow title, width, height, sdl_window_resizable
+    if [g_window] [ g_renderer = SDL_CreateRenderer g_window, null ]
+    g_event = sys.alloc 32
+    g_rect = sys.alloc 4
+    g_width = sys.alloc 1
+    g_height = sys.alloc 1
+    if [not g_renderer or not g_event or not g_rect or not g_width or not g_height] [
+        close []
+        = false
+    ]
+    g_width[0] = width
+    g_height[0] = height
+    refresh_size []
+    if [not open_text []] [
+        close []
+        = false
+    ]
+    if [not g_wake_registered] [
+        g_wake_event = SDL_RegisterEvents 1
+        g_wake_registered = true
+    ]
+    = true
+]
+
+pub fn close [] int [
+    clear_canvas_texture []
+    close_text []
+    if [g_text_enabled] [ SDL_StopTextInput g_window ]
+    if [g_renderer] [ SDL_DestroyRenderer g_renderer ]
+    if [g_window] [ SDL_DestroyWindow g_window ]
+    if [g_video] [ SDL_QuitSubSystem sdl_video ]
+    if [g_set_ime_hint and str.eq [SDL_GetHint ime_hint], 'composition'] [
+        SDL_ResetHint ime_hint
+    ]
+    if [g_event] [ sys.free g_event ]
+    if [g_rect] [ sys.free g_rect ]
+    if [g_width] [ sys.free g_width ]
+    if [g_height] [ sys.free g_height ]
+    g_text_enabled = false
+    g_local_wake_pending = false
+    g_set_ime_hint = false
+    g_renderer = null
+    g_window = null
+    g_video = false
+    g_event = null
+    g_rect = null
+    g_width = null
+    g_height = null
+    g_clipped = false
+    g_wheel_x = 0.0
+    g_wheel_y = 0.0
+    g_text = ''
+    g_edit_start = 0 sub 1
+    g_edit_length = 0 sub 1
+    = 0
+]
+
+pub fn width [] int [
+    if [g_width] [ = g_width[0] ]
+    = 0
+]
+
+pub fn height [] int [
+    if [g_height] [ = g_height[0] ]
+    = 0
+]
+
+fn refresh_size [] int [
+    = [SDL_GetRenderOutputSize g_renderer, g_width, g_height] band 1
+]
+
+pub fn minimum_size [int width, int height] bool [
+    if [not g_window or width le 0 or height le 0] [ = false ]
+    int ok = [SDL_SetWindowMinimumSize g_window, width, height] band 1
+    # A compositor can reconfigure the drawable immediately. Keep the size
+    # current before a draw or snapshot even if no resize event was read yet.
+    if [ok ne 0] [ refresh_size [] ]
+    = ok ne 0
+]
+
+pub fn window_id [] int [
+    if [not g_window] [ = 0 ]
+    = SDL_GetWindowID g_window
+]
+
+pub fn window_focused [] bool [
+    if [not g_window] [ = false ]
+    = [[SDL_GetWindowFlags g_window] band sdl_window_input_focus] ne 0
+]
+
+# User events use the current window ID so a queued wake from a previous
+# window is ignored even though the registered type stays process-wide.
+pub fn wake_event_type [] int [
+    if [not g_window] [ = 0 ]
+    = g_wake_event
+]
+
+# Wait for SDL's queue without removing the next event. Use a local wake
+# before the blocking dispatcher if the queued event may be unhandled.
+pub fn wait_ready [int milliseconds] bool [
+    if [not g_window] [ = false ]
+    = [[SDL_WaitEventTimeout null, milliseconds] band 1] ne 0
+]
+
+# Called only on the main thread. SDL copies the full union on a successful push.
+fn push_window_event [int kind, int code] bool [
+    if [not g_event] [ = false ]
+    int i = 0
+    while [i lt 32] [
+        g_event[i] = 0
+        i = i add 1
+    ]
+    g_event[0] = kind
+    g_event[4] = window_id []
+    g_event[5] = code
+    = [[SDL_PushEvent g_event] band 1] ne 0
+]
+
+# Keep one pending wake so readiness polling cannot create a self-waking loop.
+pub fn wake_event [] bool [
+    if [not g_window or g_wake_event eq 0] [ = false ]
+    if [g_local_wake_pending and [[SDL_HasEvent g_wake_event] band 1] ne 0] [ = true ]
+    g_local_wake_pending = push_window_event g_wake_event, sdl_local_wake_code
+    = g_local_wake_pending
+]
+
+pub fn wake_redraw [] bool [ = push_window_event sdl_window_exposed, 0 ]
+
+pub fn error [] str [ = SDL_GetError [] ]
+
+pub fn event_x [] int [ = g_x ]
+pub fn event_y [] int [ = g_y ]
+pub fn event_button [] int [ = g_button ]
+# SDL's fractional scroll steps, with positive x right and positive y up.
+pub fn event_wheel_x [] float [ = g_wheel_x ]
+pub fn event_wheel_y [] float [ = g_wheel_y ]
+pub fn event_key [] int [ = g_key ]
+pub fn event_modifiers [] int [ = g_modifiers ]
+pub fn event_repeat [] bool [ = g_repeat ]
+# Committed text and preedit are borrowed until the next call to wait.
+pub fn event_text [] str [ = g_text ]
+pub fn event_edit_start [] int [ = g_edit_start ]
+pub fn event_edit_length [] int [ = g_edit_length ]
+
+pub fn text_input [bool enabled] bool [
+    if [not g_window] [ = false ]
+    if [enabled eq g_text_enabled] [ = true ]
+    int ok = 0
+    if [enabled] [ ok = SDL_StartTextInput g_window ]
+    else [ ok = SDL_StopTextInput g_window ]
+    if [[ok band 1] eq 0] [ = false ]
+    g_text_enabled = enabled
+    if [not enabled] [ SDL_SetTextInputArea g_window, null, 0 ]
+    = true
+]
+
+pub fn clear_composition [] bool [
+    if [not g_window or not g_text_enabled] [ = false ]
+    = [[SDL_ClearComposition g_window] band 1] ne 0
+]
+
+# SDL needs window coordinates. RVE's renderer uses the entire drawable
+# with no viewport offset or logical scaling, so convert by the size ratios.
+# The cursor offset starts at the left edge of the supplied rectangle.
+pub fn text_input_area [int x, int y, int width, int height, int cursor] bool [
+    if [not g_window] [ = false ]
+    if [width le 0 or height le 0] [ = [[SDL_SetTextInputArea g_window, null, 0] band 1] ne 0 ]
+    if [g_width[0] le 0 or g_height[0] le 0] [ = false ]
+    if [[[SDL_GetWindowSize g_window, g_rect, null] band 1] eq 0] [ = false ]
+    float scale_x = [g_rect[0] as float] div g_width[0]
+    if [[[SDL_GetWindowSize g_window, null, g_rect] band 1] eq 0] [ = false ]
+    float scale_y = [g_rect[0] as float] div g_height[0]
+    if [scale_x le 0.0 or scale_y le 0.0] [ = false ]
+    int left = [x mul scale_x] as int
+    int top = [y mul scale_y] as int
+    int right = [[x add width] mul scale_x] as int
+    int bottom = [[y add height] mul scale_y] as int
+    if [right le left] [ right = left add 1 ]
+    if [bottom le top] [ bottom = top add 1 ]
+    if [cursor lt 0] [ cursor = 0 ]
+    if [cursor gt width] [ cursor = width ]
+    int caret = [[x add cursor] mul scale_x] as int
+    g_rect[0] = left
+    g_rect[1] = top
+    g_rect[2] = right sub left
+    g_rect[3] = bottom sub top
+    = [[SDL_SetTextInputArea g_window, g_rect, [caret sub left]] band 1] ne 0
+]
+
+# SDL's C float fields are four bytes. Zinc float is eight bytes, so pass
+# integer coordinates as IEEE-754 binary32 bits in the SDL_FRect buffer.
+fn coord_bits [int value] int [
+    if [value eq 0] [ = 0 ]
+    int sign = 0
+    if [value lt 0] [ sign = 1 shl 31 ]
+    if [value lt [0 sub 16777216]] [ value = 0 sub 16777216 ]
+    if [value gt 16777216] [ value = 16777216 ]
+    if [value lt 0] [ value = 0 sub value ]
+    int exponent = 150
+    while [value lt 8388608] [
+        value = value shl 1
+        exponent = exponent sub 1
+    ]
+    if [value eq 16777216] [ = sign bor [151 shl 23] ]
+    = sign bor [exponent shl 23] bor [value band 8388607]
+]
+
+fn coord_int [int bits] int [
+    int exponent = [[bits shr 23] band 255] sub 127
+    if [exponent lt 0] [
+        if [bits lt 0 and [bits band 2147483647] ne 0] [ = 0 sub 1 ]
+        = 0
+    ]
+    # Ignore non-finite coordinates and values outside the supported range.
+    if [exponent gt 24] [ = 0 ]
+    int value = [bits band 8388607] bor 8388608
+    if [exponent gt 23] [
+        value = value shl [exponent sub 23]
+    ] else [
+        int shift = 23 sub exponent
+        int whole = value shr shift
+        if [bits lt 0 and value ne [whole shl shift]] [ whole = whole add 1 ]
+        value = whole
+    ]
+    if [bits lt 0] [ = 0 sub value ]
+    = value
+]
+
+# Widen an SDL binary32 wheel amount to Zinc float without rounding it to a
+# whole tick. Ignore non-finite amounts.
+fn wheel_amount [int bits] float [
+    int exponent = [bits shr 23] band 255
+    if [exponent eq 255] [ = 0.0 ]
+    int fraction = bits band 8388607
+    if [exponent eq 0] [
+        exponent = 0 sub 149
+    ] else [
+        fraction = fraction bor 8388608
+        exponent = exponent sub 150
+    ]
+    float value = ldexp fraction, exponent
+    if [bits lt 0] [ = 0.0 sub value ]
+    = value
+]
+
+# SDL_Event is a 128-byte union on 64-bit Linux. The event type and
+# associated window are at bytes 0 and 16.
+pub fn wait [] int [
+    if [not g_event] [ = 0 ]
+    g_text = ''
+    g_edit_start = 0 sub 1
+    g_edit_length = 0 sub 1
+    g_wheel_x = 0.0
+    g_wheel_y = 0.0
+    while [[[SDL_WaitEvent g_event] band 1] ne 0] [
+        int kind = g_event[0]
+        if [kind eq sdl_quit] [ = quit ]
+        if [g_event[4] eq window_id []] [
+            if [g_wake_event ne 0 and kind eq g_wake_event] [
+                if [g_event[5] eq sdl_local_wake_code] [ g_local_wake_pending = false ]
+                = wake
+            ]
+            if [kind eq sdl_window_close_requested] [ = quit ]
+            if [kind eq sdl_window_focus_lost] [ = focus_lost ]
+            if [kind eq sdl_window_mouse_leave] [ = mouse_leave ]
+            if [kind eq sdl_render_device_reset] [
+                clear_text_cache []
+                clear_canvas_texture []
+                g_device_generation = g_device_generation add 1
+                = redraw
+            ]
+            if [kind eq sdl_window_shown or kind eq sdl_window_exposed or kind eq sdl_window_resized or kind eq sdl_window_pixel_size_changed or kind eq sdl_window_restored or kind eq sdl_window_display_scale_changed or kind eq sdl_window_focus_gained] [
+                refresh_size []
+                = redraw
+            ]
+            if [kind eq sdl_key_down] [
+                g_key = g_event[7]
+                g_modifiers = g_event[8] band 65535
+                # SDL_KeyboardEvent.repeat is byte 37.
+                g_repeat = [g_event[9] band 256] ne 0
+                = key_down
+            ]
+            if [kind eq sdl_text_input or kind eq sdl_text_editing] [
+                ptr RveSdlTextEvent event = g_event as ptr RveSdlTextEvent
+                if [event.text] [ g_text = event.text ]
+                if [kind eq sdl_text_input] [ = text_entered ]
+                g_edit_start = event.edit_start
+                g_edit_length = event.edit_length
+                = text_editing
+            ]
+            if [kind eq sdl_mouse_wheel] [
+                SDL_ConvertEventToRenderCoordinates g_renderer, g_event
+                g_wheel_x = wheel_amount g_event[6]
+                g_wheel_y = wheel_amount g_event[7]
+                if [g_event[8] eq sdl_wheel_flipped] [
+                    g_wheel_x = 0.0 sub g_wheel_x
+                    g_wheel_y = 0.0 sub g_wheel_y
+                ]
+                g_x = coord_int g_event[9]
+                g_y = coord_int g_event[10]
+                g_button = 0
+                = mouse_wheel
+            ]
+            if [kind eq sdl_mouse_motion or kind eq sdl_mouse_button_down or kind eq sdl_mouse_button_up] [
+                SDL_ConvertEventToRenderCoordinates g_renderer, g_event
+                g_x = coord_int g_event[7]
+                g_y = coord_int g_event[8]
+                g_button = 0
+                if [kind eq sdl_mouse_motion] [ = mouse_move ]
+                g_button = g_event[6] band 255
+                if [kind eq sdl_mouse_button_down] [ = mouse_down ]
+                = mouse_up
+            ]
+        ]
+    ]
+    = 0
+]
+
+fn color [int rgb, int alpha] int [
+    = [SDL_SetRenderDrawColor g_renderer, [[rgb shr 16] band 255], [[rgb shr 8] band 255], [rgb band 255], alpha] band 1
+]
+
+fn float_rect [int x, int y, int width, int height] int [
+    g_rect[0] = coord_bits x
+    g_rect[1] = coord_bits y
+    g_rect[2] = coord_bits width
+    g_rect[3] = coord_bits height
+    = 0
+]
+
+pub fn clear [int rgb] int [
+    if [not g_renderer] [ = 0 ]
+    color rgb, 255
+    = [SDL_RenderClear g_renderer] band 1
+]
+
+pub fn fill [int x, int y, int width, int height, int rgb] int [
+    if [not g_renderer or width le 0 or height le 0] [ = 0 ]
+    color rgb, 255
+    float_rect x, y, width, height
+    = [SDL_RenderFillRect g_renderer, g_rect] band 1
+]
+
+# Opacity is an inclusive 0–255 byte. Preserve the renderer's blend mode
+# after drawing so transparent fills do not affect other primitives.
+pub fn fill_alpha [int x, int y, int width, int height, int rgb, int alpha] int [
+    if [not g_renderer or width le 0 or height le 0] [ = 0 ]
+    if [alpha le 0] [ = 1 ]
+    if [alpha ge 255] [ = fill x, y, width, height, rgb ]
+    if [[[SDL_GetRenderDrawBlendMode g_renderer, g_rect] band 1] eq 0] [ = 0 ]
+    int previous = g_rect[0]
+    int ok = 0
+    if [[[SDL_SetRenderDrawBlendMode g_renderer, sdl_blend] band 1] ne 0 and [color rgb, alpha] ne 0] [
+        float_rect x, y, width, height
+        ok = [SDL_RenderFillRect g_renderer, g_rect] band 1
+    ]
+    int restored = [SDL_SetRenderDrawBlendMode g_renderer, previous] band 1
+    = ok band restored
+]
+
+pub fn outline [int x, int y, int width, int height, int rgb] int [
+    if [not g_renderer or width le 0 or height le 0] [ = 0 ]
+    if [color rgb, 255 eq 0] [ = 0 ]
+    float_rect x, y, width, height
+    = [SDL_RenderRect g_renderer, g_rect] band 1
+]
+
+pub fn line [int x1, int y1, int x2, int y2, int rgb] int [
+    if [not g_renderer] [ = 0 ]
+    if [color rgb, 255 eq 0] [ = 0 ]
+    # The point pair uses the same four binary32 fields as SDL_FRect.
+    g_rect[0] = coord_bits x1
+    g_rect[1] = coord_bits y1
+    g_rect[2] = coord_bits x2
+    g_rect[3] = coord_bits y2
+    = [SDL_RenderLines g_renderer, g_rect, 2] band 1
+]
+
+pub fn clip [int x, int y, int width, int height] int [
+    if [not g_renderer] [ = 0 ]
+    g_rect[0] = x
+    g_rect[1] = y
+    g_rect[2] = width
+    g_rect[3] = height
+    int ok = [SDL_SetRenderClipRect g_renderer, g_rect] band 1
+    if [ok ne 0] [
+        g_clipped = true
+        g_clip_left = x
+        g_clip_top = y
+        g_clip_right = x add width
+        g_clip_bottom = y add height
+    ]
+    = ok
+]
+
+pub fn unclip [] int [
+    if [not g_renderer] [ = 0 ]
+    int ok = [SDL_SetRenderClipRect g_renderer, null] band 1
+    if [ok ne 0] [ g_clipped = false ]
+    = ok
+]
+
+pub fn present [] int [
+    if [not g_renderer] [ = 0 ]
+    = [SDL_RenderPresent g_renderer] band 1
+]
+
+# Read the current back buffer before presenting it.
+pub fn snapshot [str path] bool [
+    if [not g_renderer] [ = false ]
+    ptr char surface = SDL_RenderReadPixels g_renderer, null
+    if [not surface] [ = false ]
+    int ok = SDL_SaveBMP surface, path
+    SDL_DestroySurface surface
+    = [ok band 1] ne 0
+]
+
+# Pango handles font discovery, fallback and UTF-8 shaping using the system
+# font stack. Cairo rasterizes the ink into an SDL texture at its natural size.
+extern fn cairo_image_surface_create [int format, int width, int height] ptr char
+extern fn cairo_surface_status [ptr char surface] int
+extern fn cairo_surface_destroy [ptr char surface] int
+extern fn cairo_surface_flush [ptr char surface] int
+extern fn cairo_image_surface_get_data [ptr char surface] ptr int
+extern fn cairo_image_surface_get_stride [ptr char surface] int
+extern fn cairo_create [ptr char surface] ptr char
+extern fn cairo_status [ptr char ctx] int
+extern fn cairo_destroy [ptr char ctx] int
+extern fn cairo_move_to [ptr char ctx, float x, float y] int
+extern fn cairo_set_source_rgb [ptr char ctx, float r, float g, float b] int
+extern fn pango_cairo_font_map_new [] ptr char
+extern fn pango_font_map_create_context [ptr char map] ptr char
+extern fn pango_cairo_update_context [ptr char ctx, ptr char pango_ctx] int
+extern fn pango_layout_new [ptr char pango_ctx] ptr char
+extern fn pango_cairo_show_layout [ptr char ctx, ptr char layout] int
+extern fn pango_font_description_new [] ptr char
+extern fn pango_font_description_free [ptr char desc] int
+extern fn pango_font_description_set_family [ptr char desc, str family] int
+extern fn pango_font_description_get_family [ptr char desc] str
+extern fn pango_font_description_set_absolute_size [ptr char desc, float size] int
+extern fn pango_layout_set_font_description [ptr char layout, ptr char desc] int
+extern fn pango_layout_set_text [ptr char layout, str label, int length] int
+extern fn pango_layout_get_pixel_size [ptr char layout, ptr int width, ptr int height] int
+extern fn pango_layout_get_pixel_extents [ptr char layout, ptr int ink, ptr int logical] int
+extern fn pango_layout_get_cursor_pos [ptr char layout, int index, ptr int strong, ptr int weak] int
+extern fn g_object_unref [ptr char object] int
+
+extern fn SDL_CreateSurfaceFrom [int width, int height, int format, ptr int pixels, int pitch] ptr char
+extern fn SDL_CreateTextureFromSurface [ptr char renderer, ptr char surface] ptr char
+extern fn SDL_DestroyTexture [ptr char texture] int
+extern fn SDL_SetTextureColorMod [ptr char texture, int r, int g, int b] int
+extern fn SDL_SetTextureBlendMode [ptr char texture, int mode] int
+extern fn SDL_CreateTexture [ptr char renderer, int format, int access, int width, int height] ptr char
+extern fn SDL_UpdateTexture [ptr char texture, ptr char rect, ptr int pixels, int pitch] int
+extern fn SDL_RenderTexture [ptr char renderer, ptr char texture, ptr int source, ptr int dest] int
+
+fn clear_canvas_texture [] int [
+    if [g_canvas_texture] [ SDL_DestroyTexture g_canvas_texture ]
+    g_canvas_texture = null
+    g_canvas_width = 0
+    g_canvas_height = 0
+    = 0
+]
+
+# Reuse the SDL streaming texture until a resize, renderer reset, or close.
+# The mapped source is borrowed only during the synchronous upload. Alpha is
+# ignored during presentation because the canvas represents the whole frame.
+pub fn present_pixels [ptr int pixels, int width, int height] bool [
+    if [not g_renderer or not pixels or width le 0 or height le 0] [ = false ]
+    if [width gt 16384 or height gt 16384] [ = false ]
+    if [g_canvas_texture and [g_canvas_width ne width or g_canvas_height ne height]] [ clear_canvas_texture [] ]
+    if [not g_canvas_texture] [
+        g_canvas_texture = SDL_CreateTexture g_renderer, 372645892, 1, width, height
+        if [not g_canvas_texture] [ = false ]
+        if [[[SDL_SetTextureBlendMode g_canvas_texture, 0] band 1] eq 0] [ clear_canvas_texture []
+            = false ]
+        g_canvas_width = width
+        g_canvas_height = height
+    ]
+    if [[[SDL_UpdateTexture g_canvas_texture, null, pixels, [width mul 4]] band 1] eq 0] [ = false ]
+    = [[SDL_RenderTexture g_renderer, g_canvas_texture, null, null] band 1] ne 0
+]
+
+# Changes when the renderer loses its textures and they must be recreated.
+pub fn device_generation [] int [ = g_device_generation ]
+
+# Opaque streaming image owned by the caller. Destroy it before close.
+pub fn create_image [int width, int height] ptr char [
+    if [not g_renderer or width le 0 or height le 0 or width gt 16384 or height gt 16384] [ = null ]
+    ptr char texture = SDL_CreateTexture g_renderer, 372645892, 1, width, height
+    if [texture] [ SDL_SetTextureBlendMode texture, 0 ]
+    = texture
+]
+
+pub fn update_image [ptr char texture, ptr int pixels, int width] bool [
+    if [not texture or not pixels] [ = false ]
+    = [[SDL_UpdateTexture texture, null, pixels, [width mul 4]] band 1] ne 0
+]
+
+pub fn draw_image [ptr char texture, int x, int y, int width, int height] int [
+    if [not g_renderer or not texture or width le 0 or height le 0] [ = 0 ]
+    float_rect x, y, width, height
+    = [SDL_RenderTexture g_renderer, texture, null, g_rect] band 1
+]
+
+pub fn destroy_image [ptr char texture] int [
+    if [texture] [ SDL_DestroyTexture texture ]
+    = 0
+]
+
+struct RveTextTexture [
+    ptr char texture
+    str label
+    int size
+    int x
+    int y
+    int width
+    int height
+]
+
+int text_cache_slots = 256
+int max_cached_label = 4096
+int max_texture_pixels = 65536
+int max_texture_width = 8192
+int max_texture_height = 512
+int cairo_argb32 = 0
+int sdl_argb8888 = 372645892
+ptr char g_layout = null
+ptr char g_font = null
+ptr RveTextTexture g_text_cache = null
+int g_next_texture = 0
+
+fn open_text [] bool [
+    ptr char surface = cairo_image_surface_create cairo_argb32, 1, 1
+    if [cairo_surface_status surface ne 0] [
+        cairo_surface_destroy surface
+        = false
+    ]
+    ptr char ctx = cairo_create surface
+    if [cairo_status ctx eq 0] [
+        # The layout owns a context which retains this window's font map.
+        label.use_fontconfig []
+        ptr char map = pango_cairo_font_map_new []
+        if [map] [
+            ptr char pango_ctx = pango_font_map_create_context map
+            if [pango_ctx] [
+                pango_cairo_update_context ctx, pango_ctx
+                g_layout = pango_layout_new pango_ctx
+                g_object_unref pango_ctx
+            ]
+            g_object_unref map
+        ]
+    ]
+    cairo_destroy ctx
+    cairo_surface_destroy surface
+    g_font = pango_font_description_new []
+    g_text_cache = sys.alloc text_cache_slots
+    if [g_text_cache] [
+        int i = 0
+        while [i lt text_cache_slots] [
+            g_text_cache[i].texture = null
+            g_text_cache[i].label = null
+            i = i add 1
+        ]
+    ]
+    if [not g_layout or not g_font or not g_text_cache] [ = false ]
+    pango_font_description_set_family g_font, 'Sans'
+    = true
+]
+
+fn clear_text_texture [int index] int [
+    if [g_text_cache[index].texture] [ SDL_DestroyTexture g_text_cache[index].texture ]
+    if [g_text_cache[index].label] [ sys.free g_text_cache[index].label ]
+    g_text_cache[index].texture = null
+    g_text_cache[index].label = null
+    = 0
+]
+
+fn clear_text_cache [] int [
+    if [g_text_cache] [
+        int i = 0
+        while [i lt text_cache_slots] [
+            clear_text_texture i
+            i = i add 1
+        ]
+    ]
+    g_next_texture = 0
+    = 0
+]
+
+fn close_text [] int [
+    clear_text_cache []
+    if [g_text_cache] [ sys.free g_text_cache ]
+    if [g_layout] [ g_object_unref g_layout ]
+    if [g_font] [ pango_font_description_free g_font ]
+    g_text_cache = null
+    g_layout = null
+    g_font = null
+    = 0
+]
+
+pub fn set_font [str family] int [
+    if [not g_font or not family] [ = 0 ]
+    if [str.eq family, ''] [ family = 'Sans' ]
+    if [str.eq family, [pango_font_description_get_family g_font]] [ = 1 ]
+    pango_font_description_set_family g_font, family
+    clear_text_cache []
+    = 1
+]
+
+fn prepare_layout [str label, int size] int [
+    pango_font_description_set_absolute_size g_font, [size mul 1024]
+    pango_layout_set_font_description g_layout, g_font
+    pango_layout_set_text g_layout, label, [0 sub 1]
+    = 0
+]
+
+pub fn text_width [str label, int size] int [
+    if [not g_layout or not label or size le 0] [ = 0 ]
+    if [size gt 256] [ size = 256 ]
+    prepare_layout label, size
+    pango_layout_get_pixel_size g_layout, g_rect, null
+    = g_rect[0]
+]
+
+# Pango's strong cursor uses a UTF-8 byte index and Pango units.
+pub fn text_caret [str label, int size, int byte_index] int [
+    if [not g_layout or not label or size le 0] [ = 0 ]
+    if [size gt 256] [ size = 256 ]
+    int length = str.len label
+    if [byte_index lt 0] [ byte_index = 0 ]
+    if [byte_index gt length] [ byte_index = length ]
+    while [byte_index gt 0 and byte_index lt length and [[str.at label, byte_index] band 192] eq 128] [
+        byte_index = byte_index sub 1
+    ]
+    prepare_layout label, size
+    pango_layout_get_cursor_pos g_layout, byte_index, g_rect, null
+    = [g_rect[0] add 512] shr 10
+]
+
+fn rasterize [int x, int y, int width, int height] ptr char [
+    ptr char image = cairo_image_surface_create cairo_argb32, width, height
+    if [cairo_surface_status image ne 0] [
+        cairo_surface_destroy image
+        = null
+    ]
+    ptr char ctx = cairo_create image
+    if [cairo_status ctx ne 0] [
+        cairo_destroy ctx
+        cairo_surface_destroy image
+        = null
+    ]
+    cairo_move_to ctx, [0 sub x], [0 sub y]
+    cairo_set_source_rgb ctx, 1.0, 1.0, 1.0
+    pango_cairo_show_layout ctx, g_layout
+    cairo_destroy ctx
+    cairo_surface_flush image
+    ptr int pixels = cairo_image_surface_get_data image
+    int stride = cairo_image_surface_get_stride image
+    # Keep glyph coverage and replace premultiplied RGB with white. SDL
+    # applies the foreground color when drawing this straight-alpha mask.
+    int i = 0
+    int count = [stride div 4] mul height
+    while [i lt count] [
+        pixels[i] = [pixels[i] band [0 sub 16777216]] bor 16777215
+        i = i add 1
+    ]
+    ptr char texture = null
+    ptr char surface = SDL_CreateSurfaceFrom width, height, sdl_argb8888, pixels, stride
+    if [surface] [
+        texture = SDL_CreateTextureFromSurface g_renderer, surface
+        SDL_DestroySurface surface
+    ]
+    cairo_surface_destroy image
+    = texture
+]
+
+fn draw_texture [ptr char texture, int x, int y, int width, int height, int rgb] int [
+    SDL_SetTextureColorMod texture, [[rgb shr 16] band 255], [[rgb shr 8] band 255], [rgb band 255]
+    float_rect x, y, width, height
+    = [SDL_RenderTexture g_renderer, texture, null, g_rect] band 1
+]
+
+# A long run can cross the viewport with its origin offscreen. Rasterize
+# the visible ink in bounded tiles so the right edge of an input still draws.
+fn draw_text_tiles [int x, int y, int ink_x, int ink_y, int ink_w, int ink_h, int rgb] int [
+    int left = x add ink_x
+    int top = y add ink_y
+    int right = left add ink_w
+    int bottom = top add ink_h
+    if [left lt 0] [ left = 0 ]
+    if [top lt 0] [ top = 0 ]
+    if [right gt g_width[0]] [ right = g_width[0] ]
+    if [bottom gt g_height[0]] [ bottom = g_height[0] ]
+    if [g_clipped] [
+        if [left lt g_clip_left] [ left = g_clip_left ]
+        if [top lt g_clip_top] [ top = g_clip_top ]
+        if [right gt g_clip_right] [ right = g_clip_right ]
+        if [bottom gt g_clip_bottom] [ bottom = g_clip_bottom ]
+    ]
+    int column = left
+    while [column lt right and top lt bottom] [
+        int tile_w = right sub column
+        if [tile_w gt max_texture_width] [ tile_w = max_texture_width ]
+        int row_limit = max_texture_pixels div tile_w
+        if [row_limit gt max_texture_height] [ row_limit = max_texture_height ]
+        int row = top
+        while [row lt bottom] [
+            int tile_h = bottom sub row
+            if [tile_h gt row_limit] [ tile_h = row_limit ]
+            ptr char texture = rasterize [column sub x], [row sub y], tile_w, tile_h
+            if [not texture] [ = 0 ]
+            int ok = draw_texture texture, column, row, tile_w, tile_h, rgb
+            SDL_DestroyTexture texture
+            if [ok eq 0] [ = 0 ]
+            row = row add tile_h
+        ]
+        column = column add tile_w
+    ]
+    = 1
+]
+
+pub fn text [int x, int y, str label, int size, int rgb] int [
+    if [not g_layout or not label or size le 0] [ = 0 ]
+    int length = str.len label
+    if [length eq 0] [ = 1 ]
+    if [size gt 256] [ size = 256 ]
+    if [length le max_cached_label] [
+        int i = 0
+        while [i lt text_cache_slots] [
+            if [g_text_cache[i].texture and g_text_cache[i].size eq size and str.eq g_text_cache[i].label, label] [
+                = draw_texture g_text_cache[i].texture, [x add g_text_cache[i].x], [y add g_text_cache[i].y], g_text_cache[i].width, g_text_cache[i].height, rgb
+            ]
+            i = i add 1
+        ]
+    ]
+    prepare_layout label, size
+    pango_layout_get_pixel_extents g_layout, g_rect, null
+    int ink_x = g_rect[0]
+    int ink_y = g_rect[1]
+    int width = g_rect[2]
+    int height = g_rect[3]
+    if [width le 0 or height le 0] [ = 1 ]
+    if [height gt max_texture_height or width gt max_texture_width or width gt max_texture_pixels div height] [
+        = draw_text_tiles x, y, ink_x, ink_y, width, height, rgb
+    ]
+    ptr char texture = rasterize ink_x, ink_y, width, height
+    if [not texture] [ = 0 ]
+    int ok = draw_texture texture, [x add ink_x], [y add ink_y], width, height, rgb
+    if [length le max_cached_label] [
+        str owned = str.slice label, 0, length
+        if [owned] [
+            int slot = g_next_texture
+            g_next_texture = [g_next_texture add 1] mod text_cache_slots
+            clear_text_texture slot
+            g_text_cache[slot].texture = texture
+            g_text_cache[slot].label = owned
+            g_text_cache[slot].size = size
+            g_text_cache[slot].x = ink_x
+            g_text_cache[slot].y = ink_y
+            g_text_cache[slot].width = width
+            g_text_cache[slot].height = height
+            = ok
+        ]
+    ]
+    SDL_DestroyTexture texture
+    = ok
+]

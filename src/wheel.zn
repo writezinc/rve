@@ -1,0 +1,27 @@
+# Fractional wheel motion belongs to one viewport at a time. Switching
+# targets or leaving the window discards the previous target's remainder.
+int owner = 0
+float remainder = 0.0
+
+pub fn reset [] int [
+    owner = 0
+    remainder = 0.0
+    = 0
+]
+
+pub fn consume [int target, float movement] int [
+    if [target ne owner] [
+        owner = target
+        remainder = 0.0
+    ]
+    if [target eq 0] [
+        remainder = 0.0
+        = 0
+    ]
+    float distance = remainder sub [movement mul 40.0]
+    if [distance gt 16384.0] [ distance = 16384.0 ]
+    if [distance lt 0.0 sub 16384.0] [ distance = 0.0 sub 16384.0 ]
+    int amount = distance as int
+    remainder = distance sub [amount as float]
+    = amount
+]

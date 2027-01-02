@@ -1,0 +1,1798 @@
+# Drawing for a stage. Everything between begin and finish is written down
+# first. Then the window is looked at in tiles, and only tiles with other
+# contents than last time are drawn and sent to the renderer. So a frame that
+# changes little costs little, at any size of the window.
+#
+# Without a renderer the drawing happens in the window's own pixels, so there is
+# no second copy of them, and only the parts that changed go to the screen.
+#
+# Positions are logical pixels. Boxes and lines that run straight are fitted
+# to real pixels, everything else keeps its fractions.
+use './binary32.zn' as binary32
+use './raster.zn' as raster
+use './label.zn' as label
+use './icon.zn' as icon
+use './prose.zn' as prose
+
+link 'SDL3'
+
+extern fn sqrt [float x] float
+extern fn SDL_CreateTexture [ptr char renderer, int format, int access, int width, int height] ptr char
+extern fn SDL_DestroyTexture [ptr char texture] int
+extern fn SDL_UpdateTexture [ptr char texture, ptr char rect, ptr int pixels, int pitch] int
+extern fn SDL_SetTextureBlendMode [ptr char texture, int mode] int
+extern fn SDL_SetTextureScaleMode [ptr char texture, int mode] int
+extern fn SDL_RenderTexture [ptr char renderer, ptr char texture, ptr int source, ptr int dest] int
+extern fn SDL_SetRenderClipRect [ptr char renderer, ptr int rect] int
+extern fn SDL_SetRenderDrawColor [ptr char renderer, int r, int g, int b, int a] int
+extern fn SDL_RenderClear [ptr char renderer] int
+extern fn SDL_GetWindowSurface [ptr char window] ptr char
+extern fn SDL_UpdateWindowSurface [ptr char window] int
+extern fn SDL_UpdateWindowSurfaceRects [ptr char window, ptr int rects, int count] int
+
+int argb8888 = 372645892
+int xrgb8888 = 370546692
+int blend_none = 0
+int blend_premultiplied = 16
+
+int do_fill = 1
+int do_box = 2
+int do_gradient = 3
+int do_disc = 4
+int do_lines = 5
+int do_shape = 6
+int do_stamp = 7
+int do_copy = 8
+int do_picture = 9
+# A big opaque picture: the renderer puts it below a hole in the drawing.
+int do_hole = 10
+int do_layer = 11
+
+struct Step [
+    int kind
+    # The box of the thing and the part of it that shows, in real pixels.
+    int x0
+    int y0
+    int x1
+    int y1
+    int l
+    int t
+    int r
+    int b
+    int color
+    int alpha
+    int p
+    int q
+    int n
+    int id
+    float u
+    float v
+    float du
+    float dv
+    ptr int data
+]
+
+struct Quarter [
+    int kind
+    int a
+    int b
+    int c
+    int d
+    ptr int data
+    int qw
+    int qh
+    int id
+    int seen
+    int next
+]
+
+struct Image [
+    bool used
+    bool going
+    int w
+    int h
+    int room
+    ptr int data
+    bool opaque
+    # Smaller copies, each half as large, follow the pixels in `data`.
+    int levels
+    int version
+    bool filled
+    ptr char texture
+    int texture_w
+    int texture_h
+    int texture_version
+    int texture_level
+]
+
+struct Address [
+    ptr int at
+]
+
+# Pixels of a layer, premultiplied. They are kept for the frames that follow.
+struct Layer [
+    ptr int data
+    int room
+    bool used
+]
+
+# The pixels of a window, as SDL has them.
+struct Sheet [
+    int flags
+    int format
+    int w
+    int h
+    int pitch
+    int gap
+    ptr int data
+]
+
+ptr char g_renderer = null
+# The window to draw into when there is no renderer.
+ptr char g_direct = null
+# The screen lost what it showed.
+bool g_again = false
+ptr char g_texture = null
+bool g_fresh = false
+bool g_open = false
+int g_w = 0
+int g_h = 0
+float g_scale = 1.0
+float g_round = 0.0
+int g_back = 0
+ptr int g_rect = null
+ptr int g_from = null
+ptr Address g_address = null
+
+ptr Step steps = null
+int step_room = 0
+int step_count = 0
+ptr float points = null
+int point_room = 0
+int point_count = 0
+ptr int shades = null
+int shade_room = 0
+int shade_count = 0
+
+int clip_l = 0
+int clip_t = 0
+int clip_r = 0
+int clip_b = 0
+ptr int clips = null
+int clip_room = 0
+int clip_count = 0
+
+int tile = 64
+ptr int marks = null
+ptr int shown = null
+ptr int parts = null
+int part_count = 0
+int tiles_w = 0
+int tiles_h = 0
+
+ptr Quarter quarters = null
+int quarter_room = 512
+int quarter_count = 0
+int quarter_next = 1
+int frame = 0
+
+ptr Image images = null
+int image_room = 0
+int image_count = 0
+int image_next = 1
+
+ptr Layer layers = null
+int layer_most = 16
+int layer_count = 0
+# The first step of the layer being painted, and its box in real pixels.
+int layer_from = -1
+int layer_x = 0
+int layer_y = 0
+int layer_w = 0
+int layer_h = 0
+
+# The window's own pixels when they can be drawn into.
+fn sheet_of [ptr char window] ptr Sheet [
+    ptr Sheet s = [SDL_GetWindowSurface window] as ptr Sheet
+    if [not s] [ = null ]
+    if [not s.data or s.pitch ne [s.w mul 4] or [s.format ne xrgb8888 and s.format ne argb8888]] [ = null ]
+    = s
+]
+pub fn can_direct [ptr char window] bool [ = [sheet_of window] ne null ]
+
+# With a renderer, or with null and a window that can_direct.
+pub fn start [ptr char renderer, ptr char window] bool [
+    g_renderer = renderer
+    g_direct = null
+    if [not renderer] [ g_direct = window ]
+    g_again = true
+    g_rect = sys.alloc 4
+    g_from = sys.alloc 4
+    g_address = sys.alloc 1
+    quarters = sys.alloc quarter_room
+    layers = sys.alloc layer_most
+    quarter_count = 0
+    int i = 0
+    while [layers and i lt layer_most] [
+        layers[i] = Layer [null, 0, false]
+        i = i add 1
+    ]
+    = g_rect and g_from and g_address and quarters and layers
+]
+
+pub fn stop [] int [
+    int i = 0
+    while [i lt quarter_count] [
+        sys.free quarters[i].data
+        i = i add 1
+    ]
+    quarter_count = 0
+    i = 1
+    while [i lt image_count] [
+        release_image i
+        i = i add 1
+    ]
+    if [images] [ sys.free images ]
+    images = null
+    image_room = 0
+    image_count = 0
+    if [g_texture] [ SDL_DestroyTexture g_texture ]
+    if [quarters] [ sys.free quarters ]
+    if [layers] [
+        i = 0
+        while [i lt layer_most] [
+            if [layers[i].data] [ sys.free layers[i].data ]
+            i = i add 1
+        ]
+        sys.free layers
+    ]
+    layers = null
+    layer_from = -1
+    if [g_rect] [ sys.free g_rect ]
+    if [g_from] [ sys.free g_from ]
+    if [g_address] [ sys.free g_address ]
+    if [steps] [ sys.free steps ]
+    if [points] [ sys.free points ]
+    if [shades] [ sys.free shades ]
+    if [clips] [ sys.free clips ]
+    if [marks] [ sys.free marks ]
+    if [shown] [ sys.free shown ]
+    if [parts] [ sys.free parts ]
+    raster.release []
+    prose.close []
+    label.close []
+    icon.close []
+    g_texture = null
+    quarters = null
+    g_rect = null
+    g_from = null
+    g_address = null
+    steps = null
+    points = null
+    shades = null
+    clips = null
+    marks = null
+    shown = null
+    parts = null
+    step_room = 0
+    step_count = 0
+    point_room = 0
+    shade_room = 0
+    clip_room = 0
+    clip_count = 0
+    g_renderer = null
+    g_direct = null
+    g_open = false
+    g_scale = 1.0
+    g_w = 0
+    g_h = 0
+    = 0
+]
+
+pub fn resize [int w, int h, float scale] int [
+    g_scale = scale
+    g_w = w
+    g_h = h
+    = 0
+]
+
+# The window has to show everything again, though nothing is new.
+pub fn again [] int [
+    g_again = true
+    = 0
+]
+# How round the corners of the window are, in logical pixels. The window has to
+# be one that can be seen through.
+pub fn round_window [float radius] int [
+    if [radius eq g_round] [ = 0 ]
+    g_round = radius
+    g_fresh = true
+    = 0
+]
+# Takes away what lies outside the round corners in this part.
+fn cut_corners [int l, int t, int r, int b] int [
+    int size = whole [g_round mul g_scale]
+    if [size lt 1 or size mul 2 gt g_w or size mul 2 gt g_h] [ = 0 ]
+    if [l ge size and r le g_w sub size] [ = 0 ]
+    if [t ge size and b le g_h sub size] [ = 0 ]
+    if [g_direct] [
+        ptr Sheet s = sheet_of g_direct
+        if [not s] [ = 0 ]
+        if [s.format ne argb8888] [ = 0 ]
+    ]
+    int y = t
+    while [y lt b] [
+        # How far this row is from the middle of the corner.
+        float dy = 0.0
+        if [y lt size] [ dy = size sub y sub 0.5 ]
+        if [y ge g_h sub size] [ dy = y sub [g_h sub size] add 0.5 ]
+        if [dy le 0.0] [
+            y = g_h sub size
+            if [y lt t] [ y = t ]
+            if [y ge b] [ break ]
+            dy = y sub [g_h sub size] add 0.5
+        ]
+        int k = 0
+        while [k lt size] [
+            float dx = size sub k sub 0.5
+            float inside = size add 0.5 sub [sqrt [dx mul dx add [dy mul dy]]]
+            if [inside ge 1.0] [ break ]
+            int a = 0
+            if [inside gt 0.0] [ a = [inside mul 255.0 add 0.5] as int ]
+            if [k ge l and k lt r] [ thin [y mul g_w add k], a ]
+            int x = g_w sub 1 sub k
+            if [x ge l and x lt r] [ thin [y mul g_w add x], a ]
+            k = k add 1
+        ]
+        y = y add 1
+    ]
+    = 0
+]
+# One pixel with only so much of it left, 0 to 255.
+fn thin [int i, int a] int [
+    int v = raster.g_surface[i]
+    int red = [[v shr 16] band 255] mul a div 255
+    int green = [[v shr 8] band 255] mul a div 255
+    int blue = [v band 255] mul a div 255
+    raster.g_surface[i] = [a shl 24] bor [red shl 16] bor [green shl 8] bor blue
+    = 0
+]
+# The window may have new pixels.
+pub fn renew [] int [
+    if [g_direct] [ g_fresh = true ]
+    = 0
+]
+
+# The renderer lost its textures.
+pub fn lost [] int [
+    if [g_texture] [ SDL_DestroyTexture g_texture ]
+    g_texture = null
+    int i = 1
+    while [i lt image_count] [
+        if [images[i].texture] [ SDL_DestroyTexture images[i].texture ]
+        images[i].texture = null
+        i = i add 1
+    ]
+    = 0
+]
+
+# Buffers for this size of the window.
+fn prepare [] bool [
+    ptr Sheet s = null
+    if [g_direct] [
+        s = sheet_of g_direct
+        if [not s] [ = false ]
+        g_w = s.w
+        g_h = s.h
+    ]
+    if [raster.g_width ne g_w or raster.g_height ne g_h or not marks] [
+        bool ok = false
+        if [s] [ ok = raster.lend s.data, g_w, g_h ]
+        else [ ok = raster.resize g_w, g_h ]
+        if [not ok] [ = false ]
+        if [marks] [ sys.free marks ]
+        if [shown] [ sys.free shown ]
+        if [parts] [ sys.free parts ]
+        tiles_w = [g_w add tile sub 1] div tile
+        tiles_h = [g_h add tile sub 1] div tile
+        int n = tiles_w mul tiles_h
+        marks = sys.alloc n
+        shown = sys.alloc n
+        parts = sys.alloc [n mul 4]
+        if [not marks or not shown or not parts] [
+            raster.release []
+            = false
+        ]
+        g_fresh = true
+        if [g_texture] [ SDL_DestroyTexture g_texture ]
+        g_texture = null
+    ]
+    if [s] [
+        if [s.data ne raster.g_surface] [
+            raster.lend s.data, g_w, g_h
+            g_fresh = true
+        ]
+        = true
+    ]
+    if [not g_texture] [
+        g_texture = SDL_CreateTexture g_renderer, argb8888, 1, g_w, g_h
+        if [not g_texture] [ = false ]
+        SDL_SetTextureScaleMode g_texture, 0
+        g_fresh = true
+    ]
+    = true
+]
+
+pub fn begin [int color] bool [
+    g_open = false
+    if [not g_renderer and not g_direct] [ = false ]
+    if [not prepare []] [ = false ]
+    label.sweep []
+    icon.sweep []
+    prose.sweep []
+    sweep_quarters []
+    sweep_layers []
+    int i = 1
+    while [i lt image_count] [
+        if [images[i].going] [ release_image i ]
+        i = i add 1
+    ]
+    frame = frame add 1
+    step_count = 0
+    point_count = 0
+    shade_count = 0
+    clip_count = 0
+    clip_l = 0
+    clip_t = 0
+    clip_r = g_w
+    clip_b = g_h
+    g_back = color band 16777215
+    g_open = true
+    = true
+]
+
+fn whole [float v] int [
+    # Also keeps anything that is not a number away from the pixels.
+    if [not [v gt [0.0 sub 1000000.0]]] [ = 0 sub 1000000 ]
+    if [v gt 1000000.0] [ = 1000000 ]
+    v = v add 0.5
+    int n = v as int
+    if [v lt n] [ = n sub 1 ]
+    = n
+]
+
+fn sane [float v] float [
+    if [not [v gt [0.0 sub 1000000.0]]] [ = 0.0 sub 1000000.0 ]
+    if [v gt 1000000.0] [ = 1000000.0 ]
+    = v
+]
+
+fn px [float v] int [ = whole [v mul g_scale] ]
+
+fn byte [int v] int [
+    if [v lt 0] [ = 0 ]
+    if [v gt 255] [ = 255 ]
+    = v
+]
+
+# Write a step down when any of it shows. Returns its index or -1.
+fn add_step [int kind, int x0, int y0, int x1, int y1, int color, int alpha] int [
+    int none = 0 sub 1
+    if [not g_open or alpha le 0] [ = none ]
+    int l = x0
+    int t = y0
+    int r = x1
+    int b = y1
+    if [l lt clip_l] [ l = clip_l ]
+    if [t lt clip_t] [ t = clip_t ]
+    if [r gt clip_r] [ r = clip_r ]
+    if [b gt clip_b] [ b = clip_b ]
+    if [l ge r or t ge b] [ = none ]
+    if [step_count eq step_room] [
+        int bigger = step_room mul 2 add 1024
+        ptr Step moved = null
+        if [steps] [ moved = sys.realloc steps, bigger ]
+        else [ moved = sys.alloc bigger ]
+        if [not moved] [ = none ]
+        steps = moved
+        step_room = bigger
+    ]
+    int i = step_count
+    step_count = i add 1
+    steps[i] = Step [kind, x0, y0, x1, y1, l, t, r, b, [color band 16777215], [byte alpha], 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, null]
+    = i
+]
+
+fn need_points [int more] bool [
+    if [point_count add more le point_room] [ = true ]
+    int bigger = [point_room mul 2] add more add 4096
+    ptr float moved = null
+    if [points] [ moved = sys.realloc points, bigger ]
+    else [ moved = sys.alloc bigger ]
+    if [not moved] [ = false ]
+    points = moved
+    point_room = bigger
+    = true
+]
+
+fn mix [int h, int v] int [
+    v = v mul 1540483477
+    v = v bxor [[v shr 15] band 131071]
+    v = v mul 461845907
+    h = h bxor v
+    h = [h shl 13] bor [[h shr 19] band 8191]
+    = h mul 5 add 1444728091
+]
+
+fn hash_float [int h, float v] int [
+    int n = v as int
+    = mix [mix h, n], [[[v sub n] mul 65536.0] as int]
+]
+
+fn hash_step [int i] int [
+    int h = mix steps[i].kind, steps[i].x0
+    h = mix h, steps[i].y0
+    h = mix h, steps[i].x1
+    h = mix h, steps[i].y1
+    h = mix h, steps[i].l
+    h = mix h, steps[i].t
+    h = mix h, steps[i].r
+    h = mix h, steps[i].b
+    h = mix h, [steps[i].color bor [steps[i].alpha shl 24]]
+    h = mix h, steps[i].id
+    int kind = steps[i].kind
+    if [kind eq do_fill or kind eq do_stamp or kind eq do_copy or kind eq do_box or kind eq do_layer] [ = h ]
+    h = hash_float h, steps[i].u
+    h = hash_float h, steps[i].v
+    h = hash_float h, steps[i].du
+    h = hash_float h, steps[i].dv
+    h = mix h, steps[i].q
+    if [kind eq do_lines or kind eq do_shape] [
+        int k = steps[i].p mul 2
+        int end = k add [steps[i].n mul 2]
+        while [k lt end] [
+            h = hash_float h, points[k]
+            k = k add 1
+        ]
+        h = mix h, steps[i].n
+    ]
+    = h
+]
+
+# Find the tiles that changed and gather them in parts of at most two rows.
+fn compare [] int [
+    int n = tiles_w mul tiles_h
+    int first = mix 7, g_back
+    int k = 0
+    while [k lt n] [
+        marks[k] = first
+        k = k add 1
+    ]
+    int i = 0
+    while [i lt step_count] [
+        int h = hash_step i
+        int tx0 = steps[i].l div tile
+        int tx1 = [steps[i].r sub 1] div tile
+        int ty = steps[i].t div tile
+        int ty1 = [steps[i].b sub 1] div tile
+        while [ty le ty1] [
+            int tx = tx0
+            while [tx le tx1] [
+                marks[ty mul tiles_w add tx] = mix marks[ty mul tiles_w add tx], h
+                tx = tx add 1
+            ]
+            ty = ty add 1
+        ]
+        i = i add 1
+    ]
+    part_count = 0
+    int above = 0
+    int y = 0
+    while [y lt tiles_h] [
+        int row_start = part_count
+        int x = 0
+        while [x lt tiles_w] [
+            k = y mul tiles_w add x
+            if [g_fresh or marks[k] ne shown[k]] [
+                int from = x
+                while [x lt tiles_w and [g_fresh or marks[y mul tiles_w add x] ne shown[y mul tiles_w add x]]] [ x = x add 1 ]
+                # Grow the part above when it is as wide.
+                bool grown = false
+                int a = above
+                while [a lt row_start and not grown] [
+                    if [parts[a mul 4] eq from and parts[a mul 4 add 2] eq x and parts[a mul 4 add 3] eq y and [y sub parts[a mul 4 add 1]] lt 2] [
+                        parts[a mul 4 add 3] = y add 1
+                        grown = true
+                    ]
+                    a = a add 1
+                ]
+                if [not grown] [
+                    parts[part_count mul 4] = from
+                    parts[part_count mul 4 add 1] = y
+                    parts[part_count mul 4 add 2] = x
+                    parts[part_count mul 4 add 3] = y add 1
+                    part_count = part_count add 1
+                ]
+            ] else [ x = x add 1 ]
+        ]
+        above = row_start
+        y = y add 1
+    ]
+    k = 0
+    while [k lt n] [
+        shown[k] = marks[k]
+        k = k add 1
+    ]
+    g_fresh = false
+    = part_count
+]
+
+fn perform [int i] int [
+    int kind = steps[i].kind
+    int color = steps[i].color
+    int alpha = steps[i].alpha
+    if [kind eq do_fill] [ = raster.solid steps[i].x0, steps[i].y0, steps[i].x1, steps[i].y1, color, alpha ]
+    if [kind eq do_stamp] [ = raster.stamp steps[i].data, [steps[i].x1 sub steps[i].x0], [steps[i].y1 sub steps[i].y0], steps[i].x0, steps[i].y0, color, alpha ]
+    if [kind eq do_box] [
+        = raster.box steps[i].data, steps[i].p, steps[i].q, [steps[i].n ne 0], steps[i].x0, steps[i].y0, steps[i].x1, steps[i].y1, color, alpha
+    ]
+    if [kind eq do_disc] [ = raster.disc steps[i].u, steps[i].v, steps[i].du, color, alpha ]
+    if [kind eq do_lines] [
+        raster.lines_begin []
+        int k = steps[i].p
+        int end = k add steps[i].n sub 1
+        while [k lt end] [
+            raster.piece points[k mul 2], points[k mul 2 add 1], points[k mul 2 add 2], points[k mul 2 add 3], steps[i].u
+            k = k add 1
+        ]
+        = raster.lines_end color, alpha
+    ]
+    if [kind eq do_shape] [ = raster.polygon points, steps[i].p, steps[i].n, color, alpha ]
+    if [kind eq do_gradient] [
+        = raster.gradient steps[i].data, steps[i].p, steps[i].x0, steps[i].y0, steps[i].x1, steps[i].y1, shades, steps[i].n, [steps[i].q ne 0]
+    ]
+    if [kind eq do_copy] [ = raster.copy steps[i].data, [steps[i].x1 sub steps[i].x0], [steps[i].y1 sub steps[i].y0], steps[i].x0, steps[i].y0, alpha ]
+    if [kind eq do_layer] [
+        = raster.picture steps[i].data, 0, steps[i].p, steps[i].q, steps[i].u, steps[i].v, steps[i].du, steps[i].dv, steps[i].x0, steps[i].y0, steps[i].x1, steps[i].y1, alpha, true
+    ]
+    if [kind eq do_hole] [ = raster.clear steps[i].x0, steps[i].y0, steps[i].x1, steps[i].y1 ]
+    if [kind eq do_picture] [
+        int image = steps[i].p
+        int level = steps[i].q
+        if [level gt 0 and not halve image, level] [ level = 0 ]
+        float small = 1.0
+        int base = 0
+        int w = images[image].w
+        int h = images[image].h
+        int k = 0
+        while [k lt level] [
+            base = base add [w mul h]
+            w = [w add 1] div 2
+            h = [h add 1] div 2
+            small = small mul 0.5
+            k = k add 1
+        ]
+        = raster.picture images[image].data, base, w, h, [steps[i].u mul small], [steps[i].v mul small], [steps[i].du mul small], [steps[i].dv mul small], steps[i].x0, steps[i].y0, steps[i].x1, steps[i].y1, alpha, [steps[i].n ne 0]
+    ]
+    = 0
+]
+
+fn draw_part [int l, int t, int r, int b] int [
+    # Whatever lies below the last box that covers it all does not matter.
+    int from = step_count sub 1
+    while [from ge 0] [
+        if [steps[from].kind eq do_fill and steps[from].alpha eq 255 and steps[from].l le l and steps[from].t le t and steps[from].r ge r and steps[from].b ge b] [ break ]
+        from = from sub 1
+    ]
+    if [from lt 0] [
+        from = 0
+        raster.window l, t, r, b
+        raster.solid l, t, r, b, g_back, 255
+    ]
+    while [from lt step_count] [
+        int x0 = steps[from].l
+        int y0 = steps[from].t
+        int x1 = steps[from].r
+        int y1 = steps[from].b
+        if [x0 lt l] [ x0 = l ]
+        if [y0 lt t] [ y0 = t ]
+        if [x1 gt r] [ x1 = r ]
+        if [y1 gt b] [ y1 = b ]
+        if [x0 lt x1 and y0 lt y1] [
+            raster.window x0, y0, x1, y1
+            perform from
+        ]
+        from = from add 1
+    ]
+    = 0
+]
+
+# Zinc has no pointer arithmetic, so add to the address in memory.
+fn beyond [ptr int start_at, int ints] ptr int [
+    g_address[0].at = start_at
+    ptr int half = g_address as ptr int
+    int low = half[0]
+    # A picture has fewer than 2^28 pixels, so the sum of bytes fits.
+    int more = ints mul 4
+    int sum = low add more
+    half[0] = sum
+    # Unsigned carry.
+    int flip = 1 shl 31
+    if [[sum bxor flip] lt [low bxor flip]] [ half[1] = half[1] add 1 ]
+    = g_address[0].at
+]
+
+fn frect [ptr int to, float x, float y, float w, float h] int [
+    to[0] = binary32.pack x
+    to[1] = binary32.pack y
+    to[2] = binary32.pack w
+    to[3] = binary32.pack h
+    = 0
+]
+
+# Draw what changed and put the frame together in the renderer.
+pub fn finish [] int [
+    if [not g_open] [ = 0 ]
+    compare []
+    int i = 0
+    while [i lt part_count] [
+        int l = parts[i mul 4] mul tile
+        int t = parts[i mul 4 add 1] mul tile
+        int r = parts[i mul 4 add 2] mul tile
+        int b = parts[i mul 4 add 3] mul tile
+        if [r gt g_w] [ r = g_w ]
+        if [b gt g_h] [ b = g_h ]
+        draw_part l, t, r, b
+        if [g_round gt 0.0] [ cut_corners l, t, r, b ]
+        if [g_direct] [
+            parts[i mul 4] = l
+            parts[i mul 4 add 1] = t
+            parts[i mul 4 add 2] = r sub l
+            parts[i mul 4 add 3] = b sub t
+        ] else [
+            g_rect[0] = l
+            g_rect[1] = t
+            g_rect[2] = r sub l
+            g_rect[3] = b sub t
+            SDL_UpdateTexture g_texture, [g_rect as ptr char], [beyond raster.g_surface, [t mul g_w add l]], [g_w mul 4]
+        ]
+        i = i add 1
+    ]
+    if [g_direct] [
+        if [g_again] [
+            g_again = false
+            = [SDL_UpdateWindowSurface g_direct] band 1
+        ]
+        if [part_count eq 0] [ = 1 ]
+        = [SDL_UpdateWindowSurfaceRects g_direct, parts, part_count] band 1
+    ]
+    SDL_SetRenderClipRect g_renderer, null
+    SDL_SetTextureBlendMode g_texture, blend_none
+    int ok = SDL_RenderTexture g_renderer, g_texture, null, null
+    i = 0
+    while [i lt step_count] [
+        if [steps[i].kind eq do_hole] [ compose_hole i ]
+        i = i add 1
+    ]
+    = ok band 1
+]
+
+fn compose_hole [int i] int [
+    int image = steps[i].p
+    ptr char texture = image_texture image, steps[i].q
+    int w = steps[i].r sub steps[i].l
+    int h = steps[i].b sub steps[i].t
+    g_rect[0] = steps[i].l
+    g_rect[1] = steps[i].t
+    g_rect[2] = w
+    g_rect[3] = h
+    SDL_SetRenderClipRect g_renderer, g_rect
+    if [texture] [
+        # The texture can be a smaller copy of the image.
+        float x = images[image].texture_w div [images[image].w as float]
+        float y = images[image].texture_h div [images[image].h as float]
+        float bw = steps[i].x1 sub steps[i].x0
+        float bh = steps[i].y1 sub steps[i].y0
+        SDL_SetTextureScaleMode texture, steps[i].n
+        frect g_from, [steps[i].u mul x], [steps[i].v mul y], [steps[i].du mul bw mul x], [steps[i].dv mul bh mul y]
+        frect g_rect, steps[i].x0, steps[i].y0, bw, bh
+        SDL_RenderTexture g_renderer, texture, g_from, g_rect
+    ] else [
+        SDL_SetRenderDrawColor g_renderer, 0, 0, 0, 255
+        SDL_RenderClear g_renderer
+    ]
+    # Then whatever was drawn over it.
+    bool over = false
+    int k = i add 1
+    while [k lt step_count and not over] [
+        over = steps[k].l lt steps[i].r and steps[k].r gt steps[i].l and steps[k].t lt steps[i].b and steps[k].b gt steps[i].t
+        k = k add 1
+    ]
+    if [over] [
+        frect g_rect, steps[i].l, steps[i].t, w, h
+        SDL_SetTextureBlendMode g_texture, blend_premultiplied
+        SDL_RenderTexture g_renderer, g_texture, g_rect, g_rect
+        SDL_SetTextureBlendMode g_texture, blend_none
+    ]
+    = SDL_SetRenderClipRect g_renderer, null
+]
+
+# Corners of boxes are kept by their measures.
+fn quarter [int kind, int a, int b, int c, int d] int [
+    int i = 0
+    while [i lt quarter_count] [
+        if [quarters[i].kind eq kind and quarters[i].a eq a and quarters[i].b eq b and quarters[i].c eq c and quarters[i].d eq d] [
+            quarters[i].seen = frame
+            = i
+        ]
+        i = i add 1
+    ]
+    int none = 0 sub 1
+    if [quarter_count eq quarter_room] [ = none ]
+    ptr int data = null
+    int qw = 0
+    int qh = 0
+    float radius = a div 16.0
+    if [kind eq 1] [
+        qw = raster.quarter_size radius, 0.0
+        qh = qw
+        data = raster.round_quarter radius
+    ]
+    if [kind eq 2] [
+        qw = raster.quarter_size radius, [b div 16.0]
+        qh = qw
+        data = raster.ring_quarter radius, [b div 16.0]
+    ]
+    if [kind eq 3] [
+        float sigma = b div 16.0
+        int reach = raster.shadow_reach sigma
+        qw = reach add [[c add 1] div 2] add 1
+        qh = reach add [[d add 1] div 2] add 1
+        data = raster.shadow_quarter sigma, radius, c, d, qw, qh
+    ]
+    if [not data] [ = none ]
+    quarters[i] = Quarter [kind, a, b, c, d, data, qw, qh, quarter_next, frame, 0]
+    quarter_next = quarter_next add 1
+    quarter_count = i add 1
+    = i
+]
+
+fn sweep_quarters [] int [
+    if [quarter_count lt [quarter_room div 2]] [ = 0 ]
+    int age = 120
+    if [quarter_count gt [quarter_room mul 3 div 4]] [ age = 1 ]
+    int i = 0
+    while [i lt quarter_count] [
+        if [[frame sub quarters[i].seen] ge age] [
+            sys.free quarters[i].data
+            quarter_count = quarter_count sub 1
+            quarters[i] = quarters[quarter_count]
+        ] else [ i = i add 1 ]
+    ]
+    = 0
+]
+
+fn box_step [int q, int x0, int y0, int x1, int y1, bool core, int color, int alpha] int [
+    if [q lt 0] [ = add_step do_fill, x0, y0, x1, y1, color, alpha ]
+    int i = add_step do_box, x0, y0, x1, y1, color, alpha
+    if [i lt 0] [ = 0 ]
+    steps[i].data = quarters[q].data
+    steps[i].id = quarters[q].id
+    steps[i].p = quarters[q].qw
+    steps[i].q = quarters[q].qh
+    if [core] [ steps[i].n = 1 ]
+    = 1
+]
+
+# The far edge of a box: never closer than one pixel.
+fn far [float at, float size, int near] int [
+    int n = px [at add size]
+    if [n le near] [ = near add 1 ]
+    = n
+]
+
+# The radius in 1/16 of a pixel, no more than fits.
+fn sixteenths [float radius, int w, int h] int [
+    float r = radius mul g_scale mul 16.0
+    int most = w mul 8
+    if [h lt w] [ most = h mul 8 ]
+    if [most gt 16000] [ most = 16000 ]
+    if [not [r gt 0.0]] [ = 0 ]
+    if [r gt most] [ = most ]
+    = [r add 0.5] as int
+]
+
+pub fn paint_fill [float x, float y, float w, float h, int color, int alpha] int [
+    if [not [w gt 0.0 and h gt 0.0]] [ = 0 ]
+    int x0 = px x
+    int y0 = px y
+    = 1 add add_step do_fill, x0, y0, [far x, w, x0], [far y, h, y0], color, alpha
+]
+
+pub fn paint_round [float x, float y, float w, float h, float radius, int color, int alpha] int [
+    if [not [w gt 0.0 and h gt 0.0] or alpha le 0] [ = 0 ]
+    int x0 = px x
+    int y0 = px y
+    int x1 = far x, w, x0
+    int y1 = far y, h, y0
+    int r = sixteenths radius, [x1 sub x0], [y1 sub y0]
+    if [r lt 6] [ = 1 add add_step do_fill, x0, y0, x1, y1, color, alpha ]
+    = box_step [quarter 1, r, 0, 0, 0], x0, y0, x1, y1, true, color, alpha
+]
+
+# Whole logical pixels become whole real pixels, and nothing gets thinner
+# than one.
+fn thick [float thickness] float [
+    float t = thickness mul g_scale
+    if [t lt 1.0] [ = 1.0 ]
+    if [thickness eq [thickness as int]] [ = whole t ]
+    = t
+]
+
+# A line along the inside of the edge.
+pub fn paint_ring [float x, float y, float w, float h, float radius, float thickness, int color, int alpha] int [
+    if [not [w gt 0.0 and h gt 0.0 and thickness gt 0.0] or alpha le 0] [ = 0 ]
+    int x0 = px x
+    int y0 = px y
+    int x1 = far x, w, x0
+    int y1 = far y, h, y0
+    int r = sixteenths radius, [x1 sub x0], [y1 sub y0]
+    int t = [[thick thickness] mul 16.0 add 0.5] as int
+    if [t mul 2 ge [[x1 sub x0] mul 16] or t mul 2 ge [[y1 sub y0] mul 16]] [ = paint_round x, y, w, h, radius, color, alpha ]
+    if [t gt 16000] [ t = 16000 ]
+    = box_step [quarter 2, r, t, 0, 0], x0, y0, x1, y1, false, color, alpha
+]
+
+# A soft shadow of a box. Half of `blur` lies outside of the edge and half of
+# it inside, as in CSS. Move y down a little for light from above.
+pub fn paint_shadow [float x, float y, float w, float h, float radius, float blur, int color, int alpha] int [
+    if [not [w gt 0.0 and h gt 0.0] or alpha le 0] [ = 0 ]
+    float s = blur mul g_scale mul 8.0
+    if [not [s ge 6.0]] [ = paint_round x, y, w, h, radius, color, alpha ]
+    if [s gt 1600.0] [ s = 1600.0 ]
+    int sigma = whole s
+    int x0 = px x
+    int y0 = px y
+    int x1 = far x, w, x0
+    int y1 = far y, h, y0
+    int r = sixteenths radius, [x1 sub x0], [y1 sub y0]
+    int reach = raster.shadow_reach [sigma div 16.0]
+    # Boxes above some size have the same corners.
+    int most = [reach add [r div 16] add 1] mul 2
+    int qw = x1 sub x0
+    int qh = y1 sub y0
+    if [qw gt most] [ qw = most ]
+    if [qh gt most] [ qh = most ]
+    int q = quarter 3, r, sigma, qw, qh
+    if [q lt 0] [ = 0 ]
+    = box_step q, [x0 sub reach], [y0 sub reach], [x1 add reach], [y1 add reach], false, color, alpha
+]
+
+fn between [int a, int b, float t] int [ = whole [a add [[b sub a] mul t]] ]
+
+# From one color to another, left to right or top to bottom.
+pub fn paint_gradient_alpha [float x, float y, float w, float h, float radius, int color_a, int alpha_a, int color_b, int alpha_b, bool vertical] int [
+    if [not [w gt 0.0 and h gt 0.0]] [ = 0 ]
+    int x0 = px x
+    int y0 = px y
+    int x1 = far x, w, x0
+    int y1 = far y, h, y0
+    int n = x1 sub x0
+    if [vertical] [ n = y1 sub y0 ]
+    if [n gt 32768] [ = 0 ]
+    if [shade_count add n gt shade_room] [
+        int bigger = shade_room mul 2 add n add 1024
+        ptr int moved = null
+        if [shades] [ moved = sys.realloc shades, bigger ]
+        else [ moved = sys.alloc bigger ]
+        if [not moved] [ = 0 ]
+        shades = moved
+        shade_room = bigger
+    ]
+    int r = sixteenths radius, [x1 sub x0], [y1 sub y0]
+    int q = quarter 1, r, 0, 0, 0
+    if [q lt 0] [ = 0 ]
+    alpha_a = byte alpha_a
+    alpha_b = byte alpha_b
+    int i = add_step do_gradient, x0, y0, x1, y1, color_a, 255
+    if [i lt 0] [ = 0 ]
+    steps[i].data = quarters[q].data
+    steps[i].id = quarters[q].id
+    steps[i].p = quarters[q].qw
+    if [vertical] [ steps[i].q = 1 ]
+    steps[i].n = shade_count
+    steps[i].u = color_a band 16777215
+    steps[i].v = color_b band 16777215
+    steps[i].du = alpha_a
+    steps[i].dv = alpha_b
+    int k = 0
+    while [k lt n] [
+        float t = [k add 0.5] div n
+        int red = between [[color_a shr 16] band 255], [[color_b shr 16] band 255], t
+        int green = between [[color_a shr 8] band 255], [[color_b shr 8] band 255], t
+        int blue = between [color_a band 255], [color_b band 255], t
+        int alpha = between alpha_a, alpha_b, t
+        shades[shade_count add k] = [alpha shl 24] bor [red shl 16] bor [green shl 8] bor blue
+        k = k add 1
+    ]
+    shade_count = shade_count add n
+    = 1
+]
+
+pub fn paint_gradient [float x, float y, float w, float h, float radius, int color_a, int color_b, bool vertical, int alpha] int [
+    = paint_gradient_alpha x, y, w, h, radius, color_a, alpha, color_b, alpha, vertical
+]
+
+# Straight lines are fitted to pixels and end where they are told to. Slanted
+# lines have round ends.
+pub fn paint_line [float x1, float y1, float x2, float y2, float thickness, int color, int alpha] int [
+    if [not [thickness gt 0.0] or alpha le 0] [ = 0 ]
+    if [x1 eq x2 or y1 eq y2] [
+        float t = thickness mul g_scale
+        int n = whole t
+        if [n lt 1] [
+            n = 1
+            alpha = whole [alpha mul t]
+        ]
+        if [x1 eq x2] [
+            if [y1 gt y2] [
+                float s = y1
+                y1 = y2
+                y2 = s
+            ]
+            int x0 = whole [x1 mul g_scale sub [n div 2.0]]
+            = 1 add add_step do_fill, x0, [px y1], [x0 add n], [px y2], color, alpha
+        ]
+        if [x1 gt x2] [
+            float s = x1
+            x1 = x2
+            x2 = s
+        ]
+        int y0 = whole [y1 mul g_scale sub [n div 2.0]]
+        = 1 add add_step do_fill, [px x1], y0, [px x2], [y0 add n], color, alpha
+    ]
+    if [not need_points 4] [ = 0 ]
+    int first = point_count div 2
+    points[point_count] = sane [x1 mul g_scale]
+    points[point_count add 1] = sane [y1 mul g_scale]
+    points[point_count add 2] = sane [x2 mul g_scale]
+    points[point_count add 3] = sane [y2 mul g_scale]
+    = line_step first, 2, thickness, color, alpha
+]
+
+# A box around the points from `first` on, `more` pixels larger.
+fn bounded [int kind, int first, int n, float more, int color, int alpha] int [
+    float x0 = points[first mul 2]
+    float y0 = points[first mul 2 add 1]
+    float x1 = x0
+    float y1 = y0
+    int k = 1
+    while [k lt n] [
+        float x = points[[first add k] mul 2]
+        float y = points[[first add k] mul 2 add 1]
+        if [x lt x0] [ x0 = x ]
+        if [x gt x1] [ x1 = x ]
+        if [y lt y0] [ y0 = y ]
+        if [y gt y1] [ y1 = y ]
+        k = k add 1
+    ]
+    int i = add_step kind, [whole [x0 sub more]], [whole [y0 sub more]], [whole [x1 add more]], [whole [y1 add more]], color, alpha
+    if [i lt 0] [ = i ]
+    steps[i].p = first
+    steps[i].n = n
+    point_count = [first add n] mul 2
+    = i
+]
+
+fn line_step [int first, int n, float thickness, int color, int alpha] int [
+    float t = thickness mul g_scale
+    if [t lt 1.0] [
+        alpha = whole [alpha mul t]
+        t = 1.0
+    ]
+    int i = bounded do_lines, first, n, [t div 2.0 add 1.0], color, alpha
+    if [i lt 0] [ = 0 ]
+    steps[i].u = t div 2.0
+    = 1
+]
+
+# A line through many points, x and y in turn, with round joins and ends.
+pub fn paint_poly [ptr float xy, int count, bool closed, float thickness, int color, int alpha] int [
+    if [not g_open or not xy or count lt 1 or alpha le 0 or not [thickness gt 0.0]] [ = 0 ]
+    if [count gt 1000000] [ = 0 ]
+    if [not need_points [count mul 2 add 2]] [ = 0 ]
+    int at = point_count
+    int k = 0
+    while [k lt [count mul 2]] [
+        points[at add k] = sane [xy[k] mul g_scale]
+        k = k add 1
+    ]
+    int n = count
+    if [closed or count eq 1] [
+        points[at add k] = points[at]
+        points[at add k add 1] = points[at add 1]
+        n = count add 1
+    ]
+    = line_step [at div 2], n, thickness, color, alpha
+]
+
+# A filled polygon. It may be concave; where it crosses itself against its
+# own direction it can stay empty.
+pub fn paint_shape [ptr float xy, int count, int color, int alpha] int [
+    if [not g_open or not xy or count lt 3 or alpha le 0 or count gt 1000000] [ = 0 ]
+    if [not need_points [count mul 2]] [ = 0 ]
+    int at = point_count
+    int k = 0
+    while [k lt [count mul 2]] [
+        points[at add k] = sane [xy[k] mul g_scale]
+        k = k add 1
+    ]
+    = 1 add bounded do_shape, [at div 2], count, 1.0, color, alpha
+]
+
+# A disc around x, y.
+pub fn paint_dot [float x, float y, float radius, int color, int alpha] int [
+    if [not [radius gt 0.0] or alpha le 0] [ = 0 ]
+    float r = sane [radius mul g_scale]
+    if [r lt 0.5] [
+        alpha = whole [alpha mul r mul r mul 4.0]
+        r = 0.5
+    ]
+    float cx = sane [x mul g_scale]
+    float cy = sane [y mul g_scale]
+    int i = add_step do_disc, [whole [cx sub r sub 1.0]], [whole [cy sub r sub 1.0]], [whole [cx add r add 1.0]], [whole [cy add r add 1.0]], color, alpha
+    if [i lt 0] [ = 0 ]
+    steps[i].u = cx
+    steps[i].v = cy
+    steps[i].du = r
+    = 1
+]
+
+pub fn paint_icon [str data, float x, float y, float size, int color, int alpha] int [
+    = paint_icon_turned data, x, y, size, color, alpha, 0.0
+]
+
+# Turned clockwise around the middle of its box.
+pub fn paint_icon_turned [str data, float x, float y, float size, int color, int alpha, float degrees] int [
+    if [not g_open or alpha le 0] [ = 0 ]
+    int x0 = px x
+    int y0 = px y
+    float s = size mul g_scale
+    int more = [whole s] mul 2
+    if [x0 ge clip_r add more or y0 ge clip_b add more or x0 add more lt clip_l or y0 add more lt clip_t] [ = 0 ]
+    int k = icon.find data, s, degrees
+    if [k eq 0] [ = 0 ]
+    if [not icon.icons[k].mask] [ = 0 ]
+    x0 = x0 add icon.icons[k].x
+    y0 = y0 add icon.icons[k].y
+    int i = add_step do_stamp, x0, y0, [x0 add icon.icons[k].w], [y0 add icon.icons[k].h], color, alpha
+    if [i lt 0] [ = 0 ]
+    steps[i].data = icon.icons[k].mask
+    steps[i].id = icon.icons[k].id
+    = 1
+]
+
+fn place_label [int k, float x, float y, float size, int color, int alpha] int [
+    if [not g_open or alpha le 0 or k eq 0] [ = 0 ]
+    float s = size mul g_scale
+    int x0 = px x
+    int y0 = whole [y mul g_scale add [label.above s]]
+    # Do not draw letters for a line that is out of sight.
+    int room = [whole s] mul 2
+    if [y0 sub room gt clip_b or y0 add room lt clip_t or x0 sub room gt clip_r or x0 add room add [whole label.labels[k].width] lt clip_l] [
+        if [not newline label.labels[k].text] [ = 0 ]
+    ]
+    if [not label.draw k] [ = 0 ]
+    x0 = x0 add label.labels[k].x
+    y0 = y0 add label.labels[k].y
+    int kind = do_stamp
+    if [label.labels[k].colored] [ kind = do_copy ]
+    int i = add_step kind, x0, y0, [x0 add label.labels[k].w], [y0 add label.labels[k].h], color, alpha
+    if [i lt 0] [ = 0 ]
+    steps[i].data = label.labels[k].mask
+    steps[i].id = 0 sub label.labels[k].id
+    = 1
+]
+
+fn newline [str text] bool [
+    int n = str.len text
+    int i = 0
+    while [i lt n] [
+        if [[str.at text, i] eq 10] [ = true ]
+        i = i add 1
+    ]
+    = false
+]
+
+# The top of the line is at y. Returns the width.
+pub fn paint_text [float x, float y, str text, float size, int weight, int color, int alpha] float [
+    int k = label.find text, [size mul g_scale], weight, 0
+    if [k eq 0] [ = 0.0 ]
+    place_label k, x, y, size, color, alpha
+    = label.labels[k].width div g_scale
+]
+
+# The same, ending in an ellipsis when it is wider than there is room for.
+pub fn paint_text_fit [float x, float y, str text, float size, int weight, int color, int alpha, float max_width] float [
+    int k = label.find text, [size mul g_scale], weight, 0
+    if [k eq 0 or not [max_width gt 0.0]] [ = 0.0 ]
+    float most = sane [max_width mul g_scale]
+    if [label.labels[k].width gt [most add 0.5]] [
+        if [most lt 1.0] [ = 0.0 ]
+        k = label.find text, [size mul g_scale], weight, [most as int]
+        if [k eq 0] [ = 0.0 ]
+        # Not even the ellipsis fits.
+        if [label.labels[k].width gt [most add 1.0]] [ = 0.0 ]
+    ]
+    place_label k, x, y, size, color, alpha
+    = label.labels[k].width div g_scale
+]
+
+pub fn text_measure [str text, float size, int weight] float [
+    int k = label.find text, [size mul g_scale], weight, 0
+    if [k eq 0] [ = 0.0 ]
+    = label.labels[k].width div g_scale
+]
+
+# Where a caret before this byte stands, seen from the start of the text.
+pub fn text_caret [str text, float size, int weight, int byte] float [
+    = [label.caret text, [size mul g_scale], weight, byte] div g_scale
+]
+
+# The byte with the caret position nearest to x.
+pub fn text_at [str text, float size, int weight, float x] int [
+    = label.at text, [size mul g_scale], weight, [x mul g_scale]
+]
+
+pub fn text_line [float size] float [ = label.line size ]
+
+# Digits that are all equally wide, for numbers that run.
+pub fn text_numbers [bool on] int [ = label.use_numbers on ]
+
+pub fn stage_font [str family] int [
+    # Written down steps may point to letters that go away now.
+    step_count = 0
+    = label.use_family family
+]
+
+# Use a font file as if it were installed. Name its family with stage_font.
+pub fn stage_font_file [str path] bool [
+    step_count = 0
+    = label.use_file path
+]
+
+# Draw only inside of this box, and inside of the clips around it.
+pub fn paint_clip [float x, float y, float w, float h] int [
+    if [clip_count mul 4 add 4 gt clip_room] [
+        int bigger = clip_room mul 2 add 128
+        ptr int moved = null
+        if [clips] [ moved = sys.realloc clips, bigger ]
+        else [ moved = sys.alloc bigger ]
+        if [not moved] [ = 0 ]
+        clips = moved
+        clip_room = bigger
+    ]
+    int at = clip_count mul 4
+    clips[at] = clip_l
+    clips[at add 1] = clip_t
+    clips[at add 2] = clip_r
+    clips[at add 3] = clip_b
+    clip_count = clip_count add 1
+    int x0 = px x
+    int y0 = px y
+    int x1 = px [x add w]
+    int y1 = px [y add h]
+    if [x0 gt clip_l] [ clip_l = x0 ]
+    if [y0 gt clip_t] [ clip_t = y0 ]
+    if [x1 lt clip_r] [ clip_r = x1 ]
+    if [y1 lt clip_b] [ clip_b = y1 ]
+    = clip_count
+]
+
+pub fn paint_unclip [] int [
+    if [clip_count eq 0] [ = 0 ]
+    clip_count = clip_count sub 1
+    int at = clip_count mul 4
+    clip_l = clips[at]
+    clip_t = clips[at add 1]
+    clip_r = clips[at add 2]
+    clip_b = clips[at add 3]
+    = clip_count
+]
+
+fn valid [int i] bool [
+    if [i lt 1 or i ge image_count] [ = false ]
+    = images[i].used and not images[i].going
+]
+
+fn release_image [int i] int [
+    if [images[i].texture] [ SDL_DestroyTexture images[i].texture ]
+    if [images[i].data] [ sys.free images[i].data ]
+    images[i] = Image [false, false, 0, 0, 0, null, false, 0, 0, false, null, 0, 0, 0, 0]
+    = 0
+]
+
+# A handle for pixels, zero when there is no memory. Give it back with
+# image_free.
+pub fn image_new [int w, int h] int [
+    int i = 1
+    while [i lt image_count] [
+        if [not images[i].used] [ break ]
+        i = i add 1
+    ]
+    if [i ge image_room] [
+        int bigger = image_room mul 2 add 64
+        ptr Image moved = null
+        if [images] [ moved = sys.realloc images, bigger ]
+        else [ moved = sys.alloc bigger ]
+        if [not moved] [ = 0 ]
+        images = moved
+        image_room = bigger
+    ]
+    if [i ge image_count] [ image_count = i add 1 ]
+    images[i] = Image [true, false, 0, 0, 0, null, false, 0, 0, false, null, 0, 0, 0, 0]
+    if [w gt 0 and h gt 0 and not image_size i, w, h] [
+        images[i].used = false
+        = 0
+    ]
+    = i
+]
+
+fn image_size [int i, int w, int h] bool [
+    if [w lt 1 or h lt 1 or w gt 16384 or h gt 16384] [ = false ]
+    # Room for the smaller copies too.
+    int need = w mul h
+    int a = w
+    int b = h
+    while [a gt 1 or b gt 1] [
+        a = [a add 1] div 2
+        b = [b add 1] div 2
+        need = need add [a mul b]
+    ]
+    if [need gt images[i].room] [
+        ptr int data = sys.alloc need
+        if [not data] [ = false ]
+        if [images[i].data] [ sys.free images[i].data ]
+        images[i].data = data
+        images[i].room = need
+    ]
+    images[i].w = w
+    images[i].h = h
+    = true
+]
+
+# Copies 0xAARRGGBB rows without gaps, not premultiplied.
+pub fn image_put [int image, ptr int argb, int w, int h] bool [
+    if [not valid image or not argb] [ = false ]
+    if [not image_size image, w, h] [ = false ]
+    ptr int to = images[image].data
+    int n = w mul h
+    int all = 0 sub 1
+    int i = 0
+    while [i lt n] [
+        int p = argb[i]
+        all = all band p
+        to[i] = p
+        i = i add 1
+    ]
+    images[image].opaque = [[all shr 24] band 255] eq 255
+    if [not images[image].opaque] [
+        i = 0
+        while [i lt n] [
+            int p = to[i]
+            int a = [p shr 24] band 255
+            int m = a add [a shr 7]
+            int x = [[p band 16711935] mul m add 8388736] shr 8
+            int g = [[[p shr 8] band 255] mul m add 128] shr 8
+            to[i] = [a shl 24] bor [x band 16711935] bor [g shl 8]
+            i = i add 1
+        ]
+    ]
+    images[image].levels = 0
+    images[image].filled = true
+    images[image].version = image_next
+    image_next = image_next add 1
+    = true
+]
+
+# True when there is nothing to show before the next image_put.
+pub fn image_lost [int image] bool [
+    if [not valid image] [ = true ]
+    = not images[image].filled
+]
+
+pub fn image_free [int image] int [
+    if [not valid image] [ = 0 ]
+    # The frame being drawn may still need it.
+    if [g_open] [ images[image].going = true ]
+    else [ release_image image ]
+    = 1
+]
+
+# Make the copies up to this level.
+fn halve [int image, int level] bool [
+    ptr int d = images[image].data
+    int w = images[image].w
+    int h = images[image].h
+    int from = 0
+    int k = 0
+    while [k lt level] [
+        int nw = [w add 1] div 2
+        int nh = [h add 1] div 2
+        int to = from add [w mul h]
+        if [k ge images[image].levels] [
+            int y = 0
+            while [y lt nh] [
+                int r1 = from add [y mul 2 mul w]
+                int r2 = r1
+                if [y mul 2 add 1 lt h] [ r2 = r1 add w ]
+                int at = to add [y mul nw]
+                int x = 0
+                int pairs = w div 2
+                while [x lt pairs] [
+                    int a = d[r1 add [x mul 2]]
+                    int b = d[r1 add [x mul 2] add 1]
+                    int c = d[r2 add [x mul 2]]
+                    int e = d[r2 add [x mul 2] add 1]
+                    int s = [a band 16711935] add [b band 16711935] add [c band 16711935] add [e band 16711935] add 131074
+                    int t = [[a shr 8] band 16711935] add [[b shr 8] band 16711935] add [[c shr 8] band 16711935] add [[e shr 8] band 16711935] add 131074
+                    d[at add x] = [[s shr 2] band 16711935] bor [[[t shr 2] band 16711935] shl 8]
+                    x = x add 1
+                ]
+                if [pairs lt nw] [ d[at add x] = d[r1 add w sub 1] ]
+                y = y add 1
+            ]
+            images[image].levels = k add 1
+        ]
+        from = to
+        w = nw
+        h = nh
+        k = k add 1
+    ]
+    = true
+]
+
+# The texture of a big image, sent again when the pixels are new.
+fn image_texture [int image, int level] ptr char [
+    if [not images[image].filled] [ = null ]
+    if [level gt 0] [ halve image, level ]
+    int w = images[image].w
+    int h = images[image].h
+    int base = 0
+    int k = 0
+    while [k lt level] [
+        base = base add [w mul h]
+        w = [w add 1] div 2
+        h = [h add 1] div 2
+        k = k add 1
+    ]
+    if [images[image].texture and [images[image].texture_w ne w or images[image].texture_h ne h]] [
+        SDL_DestroyTexture images[image].texture
+        images[image].texture = null
+    ]
+    if [not images[image].texture] [
+        images[image].texture = SDL_CreateTexture g_renderer, argb8888, 1, w, h
+        if [not images[image].texture] [ = null ]
+        SDL_SetTextureBlendMode images[image].texture, blend_none
+        images[image].texture_w = w
+        images[image].texture_h = h
+        images[image].texture_version = 0
+    ]
+    if [images[image].texture_version ne images[image].version or images[image].texture_level ne level] [
+        SDL_UpdateTexture images[image].texture, null, [beyond images[image].data, base], [w mul 4]
+        images[image].texture_version = images[image].version
+        images[image].texture_level = level
+    ]
+    = images[image].texture
+]
+
+pub fn paint_image [int image, float x, float y, float w, float h, int alpha, bool smooth] int [
+    if [not valid image] [ = 0 ]
+    = paint_image_part image, 0.0, 0.0, images[image].w, images[image].h, x, y, w, h, alpha, smooth
+]
+
+# Part of an image, sx, sy, sw and sh in its own pixels, stretched over a box.
+pub fn paint_image_part [int image, float sx, float sy, float sw, float sh, float x, float y, float w, float h, int alpha, bool smooth] int [
+    if [not g_open or not valid image or not [w gt 0.0 and h gt 0.0 and sw gt 0.0 and sh gt 0.0]] [ = 0 ]
+    if [not images[image].filled] [ = 0 ]
+    int x0 = px x
+    int y0 = px y
+    int x1 = far x, w, x0
+    int y1 = far y, h, y0
+    int i = add_step do_picture, x0, y0, x1, y1, 0, alpha
+    if [i lt 0] [ = 0 ]
+    float du = sw div [x1 sub x0]
+    float dv = sh div [y1 sub y0]
+    steps[i].p = image
+    steps[i].u = sx
+    steps[i].v = sy
+    steps[i].du = du
+    steps[i].dv = dv
+    if [smooth] [
+        steps[i].n = 1
+        # A much larger picture shrinks in steps, so nothing flickers.
+        float over = du
+        if [dv lt du] [ over = dv ]
+        int level = 0
+        while [over gt 1.5 and level lt 8] [
+            over = over mul 0.5
+            level = level add 1
+        ]
+        steps[i].q = level
+    ]
+    int area = [steps[i].r sub steps[i].l] mul [steps[i].b sub steps[i].t]
+    if [not g_direct and layer_from lt 0 and images[image].opaque and alpha ge 255 and area ge 40000 and sx ge 0.0 and sy ge 0.0 and [sx add sw] le images[image].w and [sy add sh] le images[image].h] [
+        int k = 0
+        bool free = true
+        while [k lt i] [
+            if [steps[k].kind eq do_hole and steps[k].l lt steps[i].r and steps[k].r gt steps[i].l and steps[k].t lt steps[i].b and steps[k].b gt steps[i].t] [ free = false ]
+            k = k add 1
+        ]
+        # The pixels may change every frame without drawing anything again.
+        if [free] [
+            steps[i].kind = do_hole
+            = 1
+        ]
+    ]
+    steps[i].id = images[image].version
+    = 1
+]
+
+# Everything painted until paint_layer_end is one thing, inside of this box, and
+# can fade, grow and move as one. Layers do not lie in each other.
+pub fn paint_layer [float x, float y, float w, float h] bool [
+    if [not g_open or layer_from ge 0 or layer_count eq layer_most] [ = false ]
+    int x0 = [px x] sub 1
+    int y0 = [px y] sub 1
+    int x1 = [px [x add w]] add 1
+    int y1 = [px [y add h]] add 1
+    if [x0 lt 0] [ x0 = 0 ]
+    if [y0 lt 0] [ y0 = 0 ]
+    if [x1 gt g_w] [ x1 = g_w ]
+    if [y1 gt g_h] [ y1 = g_h ]
+    if [x1 sub x0 lt 3 or y1 sub y0 lt 3] [ = false ]
+    # The clips around it count for the finished layer, not inside of it.
+    paint_clip 0.0, 0.0, 0.0, 0.0
+    layer_from = step_count
+    layer_x = x0
+    layer_y = y0
+    layer_w = x1 sub x0
+    layer_h = y1 sub y0
+    clip_l = x0
+    clip_t = y0
+    clip_r = x1
+    clip_b = y1
+    = true
+]
+
+# Puts the layer down, `grown` times as large around the point cx, cy, and
+# moved by dx, dy.
+pub fn paint_layer_end [float grown, float cx, float cy, float dx, float dy, int alpha] int [
+    if [layer_from lt 0] [ = 0 ]
+    int first = layer_from
+    layer_from = -1
+    paint_unclip []
+    int n = layer_w mul layer_h
+    if [step_count eq first or alpha le 0 or not [grown gt 0.01]] [
+        step_count = first
+        = 0
+    ]
+    int k = layer_count
+    if [layers[k].room lt n] [
+        ptr int data = sys.alloc n
+        if [not data] [
+            step_count = first
+            = 0
+        ]
+        if [layers[k].data] [ sys.free layers[k].data ]
+        layers[k].data = data
+        layers[k].room = n
+    ]
+    layers[k].used = true
+    layer_count = k add 1
+    ptr int pixels = layers[k].data
+    int i = 0
+    while [i lt n] [
+        pixels[i] = 0
+        i = i add 1
+    ]
+    i = first
+    while [i lt step_count] [
+        shift_step i, layer_x, layer_y
+        i = i add 1
+    ]
+    if [raster.aim pixels, layer_w, layer_h] [
+        int top = 0
+        while [top lt layer_h] [
+            int bottom = top add raster.most_rows
+            if [bottom gt layer_h] [ bottom = layer_h ]
+            i = first
+            while [i lt step_count] [
+                int t = steps[i].t
+                int b = steps[i].b
+                if [t lt top] [ t = top ]
+                if [b gt bottom] [ b = bottom ]
+                if [raster.window steps[i].l, t, steps[i].r, b] [ perform i ]
+                i = i add 1
+            ]
+            top = bottom
+        ]
+        raster.aim_back []
+    ]
+    step_count = first
+    # The place of its corner, to a fraction of a pixel.
+    float ox = [cx mul g_scale] add [[layer_x sub [cx mul g_scale]] mul grown] add [dx mul g_scale]
+    float oy = [cy mul g_scale] add [[layer_y sub [cy mul g_scale]] mul grown] add [dy mul g_scale]
+    int x0 = below ox
+    int y0 = below oy
+    int s = add_step do_layer, x0, y0, [[below [ox add [layer_w mul grown]]] add 1], [[below [oy add [layer_h mul grown]]] add 1], 0, alpha
+    if [s lt 0] [ = 0 ]
+    steps[s].data = pixels
+    steps[s].p = layer_w
+    steps[s].q = layer_h
+    steps[s].du = 1.0 div grown
+    steps[s].dv = 1.0 div grown
+    steps[s].u = [x0 sub ox] div grown
+    steps[s].v = [y0 sub oy] div grown
+    steps[s].id = image_next
+    image_next = image_next add 1
+    = 1
+]
+
+fn below [float v] int [
+    v = sane v
+    int n = v as int
+    if [v lt n] [ = n sub 1 ]
+    = n
+]
+
+fn shift_step [int i, int x, int y] int [
+    steps[i].x0 = steps[i].x0 sub x
+    steps[i].x1 = steps[i].x1 sub x
+    steps[i].l = steps[i].l sub x
+    steps[i].r = steps[i].r sub x
+    steps[i].y0 = steps[i].y0 sub y
+    steps[i].y1 = steps[i].y1 sub y
+    steps[i].t = steps[i].t sub y
+    steps[i].b = steps[i].b sub y
+    int kind = steps[i].kind
+    if [kind eq do_disc] [
+        steps[i].u = steps[i].u sub x
+        steps[i].v = steps[i].v sub y
+    ]
+    if [kind eq do_lines or kind eq do_shape] [
+        int k = steps[i].p mul 2
+        int end = k add [steps[i].n mul 2]
+        while [k lt end] [
+            points[k] = points[k] sub x
+            points[k add 1] = points[k add 1] sub y
+            k = k add 2
+        ]
+    ]
+    = 0
+]
+
+fn sweep_layers [] int [
+    int i = 0
+    while [i lt layer_most] [
+        if [layers[i].data and not layers[i].used] [
+            sys.free layers[i].data
+            layers[i].data = null
+            layers[i].room = 0
+        ]
+        layers[i].used = false
+        i = i add 1
+    ]
+    layer_count = 0
+    layer_from = -1
+    = 0
+]
+
+# Paragraphs. A handle holds one text with its styles, and it stays until it is
+# freed. After the scale of the stage changed, set the text again.
+pub fn prose_new [] int [ = prose.new [] ]
+pub fn prose_free [int p] int [ = prose.free p ]
+
+# Text in one style. Without a family it is that of the stage. Spacing is added
+# between letters, `line` is the height of a row, and a width of zero never
+# wraps. Forgets the styles of the parts.
+pub fn prose_text [int p, str words, str family, float size, int weight, float spacing, float line, float width] int [
+    = prose.text p, words, family, [size mul g_scale], weight, [spacing mul g_scale], [line mul g_scale], [width mul g_scale]
+]
+pub fn prose_wide [int p, float width] int [ = prose.wide p, [width mul g_scale] ]
+# Another weight, slant, or family and size for the bytes from `from` to `to`.
+pub fn prose_weigh [int p, int from, int to, int weight] int [ = prose.weigh p, from, to, weight ]
+pub fn prose_lean [int p, int from, int to] int [ = prose.lean p, from, to ]
+pub fn prose_face [int p, int from, int to, str family, float size] int [ = prose.face p, from, to, family, [size mul g_scale] ]
+
+fn logical [int units] float [ = units div 1024.0 div g_scale ]
+
+pub fn prose_w [int p] float [
+    if [not prose.lay p] [ = 0.0 ]
+    = logical prose.all[p].width
+]
+pub fn prose_h [int p] float [
+    if [not prose.lay p] [ = 0.0 ]
+    = logical prose.all[p].height
+]
+pub fn prose_rows [int p] int [
+    if [not prose.lay p] [ = 0 ]
+    = prose.all[p].count
+]
+fn has_row [int p, int r] bool [
+    if [not prose.lay p] [ = false ]
+    = r ge 0 and r lt prose.all[p].count
+]
+pub fn prose_row_y [int p, int r] float [
+    if [not has_row p, r] [ = 0.0 ]
+    = logical prose.all[p].rows[r].top
+]
+pub fn prose_row_h [int p, int r] float [
+    if [not has_row p, r] [ = 0.0 ]
+    = logical prose.all[p].rows[r].height
+]
+# The line the letters stand on.
+pub fn prose_row_base [int p, int r] float [
+    if [not has_row p, r] [ = 0.0 ]
+    = logical prose.all[p].rows[r].base
+]
+pub fn prose_row_start [int p, int r] int [
+    if [not has_row p, r] [ = 0 ]
+    = prose.all[p].rows[r].start
+]
+pub fn prose_row_end [int p, int r] int [
+    if [not has_row p, r] [ = 0 ]
+    = prose.all[p].rows[r].end
+]
+# The row with this byte, and how far from the left a caret before it stands.
+pub fn prose_row [int p, int byte] int [ = prose.row_of p, byte ]
+pub fn prose_caret [int p, int byte] float [ = logical [prose.caret p, byte] ]
+# The byte nearest to a place, seen from the top left.
+pub fn prose_at [int p, float x, float y] int [
+    = prose.at p, [[[sane [x mul g_scale]] mul 1024.0] as int], [[[sane [y mul g_scale]] mul 1024.0] as int]
+]
+# Where the bytes between `from` and `to` are in a row: how many parts, and then
+# the left and right of each.
+pub fn prose_parts [int p, int r, int from, int to] int [ = prose.ranges p, r, from, to ]
+pub fn prose_part_from [int i] float [ = logical [prose.from i] ]
+pub fn prose_part_to [int i] float [ = logical [prose.to i] ]
+# The next place for a caret, 1 for on and -1 for back. Kind 0 goes by letters,
+# 1 to the start of a word and 2 to the end of one.
+pub fn prose_step [int p, int byte, int way, int kind] int [ = prose.step p, byte, way, kind ]
+pub fn prose_edge [int p, int byte, bool start] bool [ = prose.edge p, byte, start ]
+# Draws a row of a paragraph into a cairo context, for a PDF or a printer. One
+# unit there is one pixel of the page here. Set the color first.
+pub fn prose_print [int p, int r, ptr char ctx, float x, float y] int [
+    float scale = g_scale
+    if [not [scale gt 0.0]] [ scale = 1.0 ]
+    = prose.print p, r, ctx, x, y, [1.0 div scale]
+]
+pub fn text_words [str words] int [ = prose.count_words words ]
+
+pub fn paint_prose [int p, float x, float y, int color, int alpha] int [
+    if [not g_open or alpha le 0 or not prose.lay p] [ = 0 ]
+    float top = sane [y mul g_scale]
+    int left = px x
+    int r = 0
+    while [r lt prose.all[p].count] [
+        int y0 = whole [top add [prose.all[p].rows[r].top div 1024.0]]
+        int high = [prose.all[p].rows[r].height shr 10] add 1
+        # Letters may reach over their row.
+        if [y0 sub high gt clip_b] [ = 1 ]
+        if [y0 add high add high gt clip_t] [
+            if [prose.draw p, r] [
+                int x0 = left add [whole [prose.all[p].rows[r].left div 1024.0]] add prose.all[p].rows[r].x
+                y0 = [whole [top add [prose.all[p].rows[r].base div 1024.0]]] add prose.all[p].rows[r].y
+                int kind = do_stamp
+                if [prose.all[p].rows[r].colored] [ kind = do_copy ]
+                int i = add_step kind, x0, y0, [x0 add prose.all[p].rows[r].w], [y0 add prose.all[p].rows[r].h], color, alpha
+                if [i ge 0] [
+                    steps[i].data = prose.all[p].rows[r].mask
+                    steps[i].id = [1 shl 30] add prose.all[p].rows[r].id
+                ]
+            ]
+        ]
+        r = r add 1
+    ]
+    = 1
+]

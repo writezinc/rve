@@ -1,0 +1,24 @@
+use '../examples/rve-calculator/src/format.zn' as format
+
+fn check [float value, str expected] bool [
+    str actual = format.number value
+    if [not actual] [ = false ]
+    bool ok = str.eq actual, expected
+    if [not ok] [ io.print actual ]
+    sys.free actual
+    = ok
+]
+
+fn main [] int [
+    if [not check 0.0, '0'] [ = 1 ]
+    if [not check 3.5, '3.5'] [ = 2 ]
+    if [not check [0.0 sub 12.5], '-12.5'] [ = 3 ]
+    if [not check [1.0 div 7.0], '0.142857142857143'] [ = 4 ]
+    if [not check 1000000000000.0, '1000000000000'] [ = 5 ]
+    if [not check 0.000001, '1e-6'] [ = 6 ]
+    if [not check 123456789.0, '123456789'] [ = 7 ]
+    if [not check 0.0001, '0.0001'] [ = 8 ]
+    if [not check 0.9999999999999999, '1'] [ = 9 ]
+    if [not check 123456789.123456, '123456789.123456'] [ = 10 ]
+    = 0
+]

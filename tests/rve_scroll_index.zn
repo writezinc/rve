@@ -1,0 +1,30 @@
+use '../src/view.zn' as view
+use '../src/reactive.zn' as state
+
+fn main [] int [
+    if [not view.init_view []] [ = 1 ]
+    if [view.first_scroll_view [] ne 0] [ = 2 ]
+    int label = view.text 'outside'
+    int outer = view.scroll 120
+    int inner = view.scroll 60
+    view.text 'nested'
+    view.end []
+    view.end []
+    int first = state.state_int 0
+    int virtual = view.virtual_scroll 80, first, 20, 20
+    view.end []
+    if [view.first_scroll_view [] ne outer] [ = 3 ]
+    if [view.next_scroll_view outer ne inner] [ = 4 ]
+    if [view.next_scroll_view inner ne virtual] [ = 5 ]
+    if [view.next_scroll_view virtual ne 0] [ = 6 ]
+    if [view.next_scroll_view label ne 0] [ = 7 ]
+    view.reset_view []
+    if [view.first_scroll_view [] ne 0] [ = 8 ]
+    if [view.next_scroll_view outer ne 0] [ = 9 ]
+    if [not view.init_view []] [ = 10 ]
+    int fresh = view.scroll 40
+    if [fresh eq outer or view.first_scroll_view [] ne fresh] [ = 11 ]
+    view.reset_view []
+    state.reset []
+    = 0
+]

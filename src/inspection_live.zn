@@ -1,0 +1,102 @@
+# The live Inspector observes an atomically replaced snapshot by its size and
+# timestamps. File clocks tick only every few milliseconds, so two writes close
+# together can leave both the same: for a while after a change the contents are
+# compared too. This watcher is confined to the UI thread. SDL answers the same
+# way on Linux and Windows.
+link 'SDL3'
+extern fn SDL_GetPathInfo [str path, ptr int info] int
+
+# SDL_PathInfo is ten words: the type, a gap, then the size, creation time and
+# modification time, two words each, and the access time.
+
+pub struct Watch [
+    str path
+    ptr int current
+    ptr int previous
+    bool known
+    bool exists
+    str contents
+    int settling
+]
+
+pub fn watch_inspection [str path] ptr Watch [
+    if [not path or str.len path eq 0] [ = null ]
+    ptr Watch watch = sys.alloc 1
+    ptr int current = sys.alloc 10
+    ptr int previous = sys.alloc 7
+    str copy = str.slice path, 0, [str.len path]
+    if [not watch or not current or not previous or not copy] [
+        if [watch] [ sys.free watch ]
+        if [current] [ sys.free current ]
+        if [previous] [ sys.free previous ]
+        if [copy] [ sys.free copy ]
+        = null
+    ]
+    int i = 0
+    while [i lt 7] [
+        previous[i] = 0
+        i = i add 1
+    ]
+    watch[0] = Watch [copy, current, previous, false, false, null, 0]
+    = watch
+]
+
+fn forget_contents [ptr Watch watch] int [
+    if [watch[0].contents] [ sys.free watch[0].contents ]
+    watch[0].contents = null
+    watch[0].settling = 0
+    = 0
+]
+
+pub fn close_inspection_watch [ptr Watch watch] int [
+    if [not watch] [ = 0 ]
+    sys.free watch[0].path
+    sys.free watch[0].current
+    sys.free watch[0].previous
+    forget_contents watch
+    sys.free watch
+    = 0
+]
+
+# First check reports a change. A missing path is reported once and another
+# change is reported when it returns.
+pub fn inspection_changed [ptr Watch watch] bool [
+    if [not watch] [ = false ]
+    ptr int info = watch[0].current
+    bool exists = [SDL_GetPathInfo watch[0].path, info] band 255 ne 0 and info[0] ne 0
+    bool changed = not watch[0].known or watch[0].exists ne exists
+    watch[0].known = true
+    watch[0].exists = exists
+    if [not exists] [
+        forget_contents watch
+        = changed
+    ]
+    # The type, size, creation time and modification time. The Inspector's
+    # reads can change the access time, so it is left out.
+    ptr int old = watch[0].previous
+    int i = 0
+    while [i lt 7] [
+        int word = i add 1
+        if [i eq 0] [ word = 0 ]
+        if [old[i] ne info[word]] [ changed = true ]
+        old[i] = info[word]
+        i = i add 1
+    ]
+    # Eight checks are two seconds when they come 250 ms apart.
+    if [changed] [ watch[0].settling = 8 ]
+    if [watch[0].settling gt 0] [
+        watch[0].settling = watch[0].settling sub 1
+        str now = fs.read_text watch[0].path
+        if [now] [
+            if [watch[0].contents] [
+                if [not str.eq watch[0].contents, now] [
+                    changed = true
+                    watch[0].settling = 8
+                ]
+                sys.free watch[0].contents
+            ]
+            watch[0].contents = now
+        ]
+    ]
+    = changed
+]

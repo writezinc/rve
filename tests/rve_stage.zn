@@ -1,0 +1,480 @@
+# Checks the stage without a display: pixels, text, images, events and sound.
+use '../src/stage.zn' as stage
+use '../src/paint.zn' as paint
+use '../src/raster.zn' as raster
+use '../src/sound.zn' as sound
+
+extern fn SDL_PushEvent [ptr int event] int
+extern fn SDL_GetWindowFromID [int id] ptr char
+extern fn sin [float x] float
+extern fn clock [] int
+
+extern fn SDL_LoadBMP [str path] ptr char
+extern fn SDL_ConvertSurface [ptr char surface, int format] ptr char
+extern fn SDL_DestroySurface [ptr char surface] int
+extern fn getenv [str name] str
+
+struct Saved [
+    int flags
+    int format
+    int w
+    int h
+    int pitch
+    int gap
+    ptr int data
+]
+
+struct Typed [
+    int kind
+    int a
+    int b
+    int c
+    int window
+    str text
+]
+
+struct Dropped [
+    int kind
+    int a
+    int b
+    int c
+    int window
+    int x
+    int y
+    str source
+    str data
+]
+
+int failures = 0
+ptr int event = null
+int id = 0
+
+fn check [str what, bool good] int [
+    if [not good] [
+        io.print 'failed: [what]'
+        failures = failures add 1
+    ]
+    = 0
+]
+
+fn pixel [int x, int y] int [ = raster.g_surface[y mul raster.g_width add x] band 16777215 ]
+
+# A new event of this kind for the window.
+fn fresh [int kind] int [
+    int i = 0
+    while [i lt 32] [
+        event[i] = 0
+        i = i add 1
+    ]
+    event[0] = kind
+    event[4] = id
+    = 0
+]
+
+# 100.0, 60.0 and 1.0 as C floats.
+fn motion [int x] int [
+    fresh 1024
+    event[7] = x
+    event[8] = 1114636288
+    = SDL_PushEvent event
+]
+
+fn wheel [] int [
+    fresh 1027
+    event[7] = 1065353216
+    event[9] = 1120403456
+    event[10] = 1114636288
+    = SDL_PushEvent event
+]
+
+fn events [] int [
+    while [[stage.stage_wait 0] ne 0] [ ]
+    id = 1
+    while [id lt 1000 and not SDL_GetWindowFromID id] [ id = id add 1 ]
+    motion 1065353216
+    motion 1114636288
+    motion 1120403456
+    fresh 1025
+    event[6] = 1 bor [1 shl 8] bor [2 shl 16]
+    event[7] = 1120403456
+    event[8] = 1114636288
+    SDL_PushEvent event
+    wheel []
+    wheel []
+    check 'moves are one event', [[stage.stage_wait 0] eq stage.stage_move]
+    check 'the latest place', [stage.stage_x [] eq 100.0 and stage.stage_y [] eq 60.0]
+    check 'button down', [[stage.stage_wait 0] eq stage.stage_down]
+    check 'double click', [stage.stage_button [] eq 1 and stage.stage_clicks [] eq 2]
+    check 'wheel', [[stage.stage_wait 0] eq stage.stage_wheel and stage.stage_wheel_y [] eq 2.0]
+    fresh 768
+    event[7] = 115
+    event[8] = 65
+    event[9] = 1
+    SDL_PushEvent event
+    check 'key', [[stage.stage_wait 0] eq stage.stage_key and stage.stage_code [] eq 115]
+    check 'modifiers', [stage.stage_ctrl [] and stage.stage_shift [] and not [stage.stage_alt []] and not [stage.stage_repeat []]]
+    fresh 771
+    ptr Typed typed = event as ptr Typed
+    typed.text = 'é'
+    SDL_PushEvent event
+    check 'text', [[stage.stage_wait 0] eq stage.stage_text and str.eq [stage.stage_input []], 'é']
+    fresh 4096
+    ptr Dropped dropped = event as ptr Dropped
+    dropped.data = '/a b.mov'
+    SDL_PushEvent event
+    check 'drop', [[stage.stage_wait 0] eq stage.stage_drop and str.eq [stage.stage_input []], '/a b.mov']
+    fresh 528
+    SDL_PushEvent event
+    check 'close', [[stage.stage_wait 0] eq stage.stage_quit]
+    check 'nothing left', [[stage.stage_wait 1] eq 0]
+    = 0
+]
+
+fn drawing [] int [
+    check 'begin', stage.stage_begin 1052688
+    paint.paint_fill 10, 10, 20, 20, 16711680, 255
+    paint.paint_round 50, 10, 40, 40, 12, 65280, 255
+    paint.paint_ring 100, 10, 40, 40, 8, 2, 255, 255
+    paint.paint_fill 150, 10, 20, 20, 16777215, 128
+    paint.paint_clip 200, 10, 10, 10
+    paint.paint_clip 195, 5, 10, 10
+    paint.paint_fill 180, 0, 100, 100, 16711680, 255
+    paint.paint_unclip []
+    paint.paint_unclip []
+    paint.paint_icon 'M2 2h20v20H2z', 220, 10, 24, 65280, 255
+    ptr float xy = sys.alloc 8
+    xy[0] = 300
+    xy[1] = 10
+    xy[2] = 320
+    xy[3] = 10
+    xy[4] = 320
+    xy[5] = 30
+    xy[6] = 300
+    xy[7] = 30
+    paint.paint_shape xy, 4, 255, 255
+    paint.paint_poly xy, 4, true, 3, 16711680, 255
+    sys.free xy
+    paint.paint_dot 350.5, 20.5, 6, 16777215, 255
+    paint.finish []
+    check 'background', [[pixel 5, 5] eq 1052688]
+    check 'box', [[pixel 10, 10] eq 16711680 and [pixel 29, 29] eq 16711680 and [pixel 30, 29] eq 1052688]
+    check 'round corner', [[pixel 50, 10] eq 1052688 and [pixel 70, 10] eq 65280 and [pixel 70, 30] eq 65280]
+    int edge = [[pixel 53, 13] shr 8] band 255
+    check 'soft corner', [edge gt 20 and edge lt 250]
+    check 'even corners', [[pixel 53, 13] eq [pixel 86, 13] and [pixel 53, 13] eq [pixel 53, 46] and [pixel 53, 13] eq [pixel 86, 46]]
+    check 'ring', [[pixel 120, 11] eq 255 and [pixel 120, 12] eq 1052688 and [pixel 101, 30] eq 255]
+    int half = [pixel 160, 20] band 255
+    check 'half white', [half gt 130 and half lt 140]
+    check 'clip', [[pixel 202, 12] eq 16711680 and [pixel 199, 12] eq 1052688 and [pixel 206, 12] eq 1052688 and [pixel 202, 16] eq 1052688]
+    check 'icon', [[pixel 232, 22] eq 65280 and [pixel 221, 22] eq 1052688]
+    check 'shape', [[pixel 310, 20] eq 255]
+    check 'outline', [[pixel 310, 10] eq 16711680]
+    check 'dot', [[pixel 350, 20] eq 16777215 and [pixel 350, 28] eq 1052688]
+    stage.stage_end []
+    = 0
+]
+
+fn words [] int [
+    float w = paint.text_measure 'Position', 13, 400
+    check 'measure', [w gt 20.0 and w lt 90.0]
+    check 'caret ends', [paint.text_caret 'Position', 13, 400, 0 eq 0.0]
+    float last = paint.text_caret 'Position', 13, 400, 8
+    check 'caret', [last gt [w sub 1.0] and last lt [w add 1.0]]
+    check 'hit', [[paint.text_at 'Position', 13, 400, [0.0 sub 5.0]] eq 0 and [paint.text_at 'Position', 13, 400, 500] eq 8]
+    check 'letters', [[paint.text_at 'aéb', 13, 400, [paint.text_caret 'aéb', 13, 400, 3]] eq 3]
+    stage.stage_begin 0
+    float fit = paint.paint_text_fit 10, 10, 'A name that is much too long', 13, 400, 16777215, 255, 60
+    check 'ellipsis', [fit gt 30.0 and fit le 61.0]
+    check 'empty', [paint.paint_text 0, 0, '', 13, 400, 0, 255 eq 0.0]
+    paint.finish []
+    int seen = 0
+    int beyond = 0
+    int y = 0
+    while [y lt 40] [
+        int x = 0
+        while [x lt 200] [
+            if [[pixel x, y] ne 0] [
+                seen = seen add 1
+                if [x gt 72] [ beyond = beyond add 1 ]
+            ]
+            x = x add 1
+        ]
+        y = y add 1
+    ]
+    check 'ink', [seen gt 100 and beyond eq 0]
+    stage.stage_end []
+    = 0
+]
+
+fn pictures [] int [
+    ptr int argb = sys.alloc 4
+    argb[0] = 0 sub 65536
+    argb[1] = [0 sub 16777216] bor 65280
+    argb[2] = 0
+    argb[3] = 0 sub 1
+    int image = paint.image_new 2, 2
+    check 'needs pixels', paint.image_lost image
+    check 'put', paint.image_put image, argb, 2, 2
+    check 'has pixels', [not paint.image_lost image]
+    stage.stage_begin 1052688
+    paint.paint_image image, 10, 10, 20, 20, 255, false
+    paint.finish []
+    check 'image', [[pixel 12, 12] eq 16711680 and [pixel 28, 12] eq 65280 and [pixel 12, 28] eq 1052688 and [pixel 28, 28] eq 16777215]
+    stage.stage_end []
+    paint.image_free image
+    check 'freed', paint.image_lost image
+    sys.free argb
+    = 0
+]
+
+# A big picture goes past the drawing straight to the renderer, so look at the
+# finished frame.
+fn big_picture [] int [
+    ptr int argb = sys.alloc 160000
+    int i = 0
+    while [i lt 160000] [
+        argb[i] = [0 sub 16777216] bor 255
+        if [[i mod 400] ge 200] [ argb[i] = 0 sub 65536 ]
+        i = i add 1
+    ]
+    int image = paint.image_new 400, 400
+    paint.image_put image, argb, 400, 400
+    stage.stage_begin 1052688
+    paint.paint_image image, 100, 100, 600, 600, 255, true
+    paint.paint_fill 150, 150, 40, 40, 65280, 255
+    paint.paint_fill 250, 150, 40, 40, 16777215, 128
+    str path = getenv 'RVE_STAGE_TEST_SHOT'
+    if [not path] [ path = '/tmp/rve-stage-test.bmp' ]
+    check 'shot', stage.stage_shot path
+    stage.stage_end []
+    ptr char loaded = SDL_LoadBMP path
+    ptr char plain = null
+    if [loaded] [ plain = SDL_ConvertSurface loaded, 372645892 ]
+    check 'shot opens', plain
+    if [plain] [
+        ptr Saved shot = plain as ptr Saved
+        ptr int d = shot.data
+        int row = shot.pitch div 4
+        check 'shot size', [shot.w eq 1600 and shot.h eq 1000]
+        check 'around the picture', [[d[row mul 99 add 99] band 16777215] eq 1052688]
+        check 'left half', [[d[row mul 101 add 101] band 16777215] eq 255]
+        check 'right half', [[d[row mul 690 add 690] band 16777215] eq 16711680]
+        check 'box over it', [[d[row mul 160 add 160] band 16777215] eq 65280]
+        int mixed = d[row mul 160 add 260]
+        int red = [mixed shr 16] band 255
+        check 'see-through box over it', [red gt 124 and red lt 132 and [mixed band 255] gt 250]
+        SDL_DestroySurface plain
+    ]
+    if [loaded] [ SDL_DestroySurface loaded ]
+    paint.image_free image
+    sys.free argb
+    = 0
+]
+
+# Things nobody means to draw must not crash.
+fn odd [] int [
+    stage.stage_begin 0
+    float big = 1000000000000.0
+    float none = 0.0 div [big sub big]
+    paint.paint_fill none, big, none, big, 1, 255
+    paint.paint_round 0, 0, big, big, big, 255, 90
+    paint.paint_ring 0, 0, 1, 1, 9, 9, 255, 255
+    paint.paint_ring 5, 5, big, big, 9, 9, 255, 255
+    paint.paint_shadow 0, 0, 3, 3, 9, 300, 255, 255
+    paint.paint_dot 50, 50, big, 255, 100
+    paint.paint_line none, 0, big, 50, 2, 255, 255
+    paint.paint_icon 'M1 1 x a1 1 0 01', 0, 0, 24, 255, 255
+    paint.paint_icon '||s o|M', 0, 0, 24, 255, 255
+    paint.paint_text 0, 0, null, 13, 400, 255, 255
+    paint.paint_text 0, 0, 'x', 0, 400, 255, 255
+    paint.paint_poly null, 0, true, 1, 255, 255
+    paint.paint_unclip []
+    paint.paint_image 99, 0, 0, 9, 9, 255, true
+    paint.image_free 0
+    = stage.stage_end []
+]
+
+# Everything moves, so every tile is drawn again.
+fn speed [] int [
+    int frames = 30
+    int count = 0
+    int spent = 0
+    ptr float xy = sys.alloc 400
+    while [count lt frames] [
+        int start = clock []
+        stage.stage_begin [1710618 add count]
+        int i = 0
+        while [i lt 1000] [
+            float x = [i mod 40] mul 40 add [count mod 5]
+            float y = [i div 40] mul 40
+            paint.paint_round x, y, 34, 24, 6, 3158839, 255
+            paint.paint_ring x, y, 34, 24, 6, 1, 9346047, 255
+            i = i add 1
+        ]
+        i = 0
+        while [i lt 400] [
+            str text = int.str [i add 1000]
+            paint.paint_text [[i mod 20] mul 80 add 4], [[i div 20] mul 40 add 4], text, 12, 500, 16777215, 255
+            sys.free text
+            i = i add 1
+        ]
+        int line = 0
+        while [line lt 20] [
+            i = 0
+            while [i lt 200] [
+                xy[i mul 2] = i mul 8
+                xy[i mul 2 add 1] = 500.0 add [[sin [[i add count] div 50.0 add line]] mul 300.0]
+                i = i add 1
+            ]
+            paint.paint_poly xy, 200, false, 1.5, 16098891, 255
+            line = line add 1
+        ]
+        stage.stage_end []
+        # The first frame draws the letters.
+        if [count gt 0] [ spent = spent add [clock []] sub start ]
+        count = count add 1
+    ]
+    sys.free xy
+    int each = spent div [frames sub 1]
+    io.print 'full frame at 1600x1000: [each] us'
+    check 'speed', [each lt 40000]
+    = 0
+]
+
+fn main [] int [
+    event = sys.alloc 32
+    # Then the frames are drawn into the window itself, without a renderer.
+    if [getenv 'RVE_STAGE_LIGHT'] [ stage.stage_light true ]
+    if [not stage.stage_open 'test', 1600, 1000] [ = 1 ]
+    check 'size', [stage.stage_w [] eq 1600 and stage.stage_h [] eq 1000]
+    events []
+    drawing []
+    words []
+    pictures []
+    big_picture []
+    odd []
+    paragraphs []
+    layers []
+    twice []
+    speed []
+    stage.stage_zoom 2.0
+    check 'zoom', [stage.stage_w [] eq 800]
+    drawing_twice []
+    check 'clipboard', stage.stage_set_clipboard 'copied'
+    str text = stage.stage_clipboard []
+    check 'pasted', [str.eq text, 'copied']
+    sys.free text
+    if [sound.sound_open 48000] [
+        ptr int quiet = sys.alloc 4800
+        int i = 0
+        while [i lt 4800] [
+            quiet[i] = 0
+            i = i add 1
+        ]
+        check 'sound', sound.sound_put quiet, 4800
+        check 'queued', [[sound.sound_queued []] gt 0]
+        sys.free quiet
+    ] else [ check 'sound device', false ]
+    sound.sound_close []
+    stage.stage_close []
+    stage.stage_close []
+    sys.free event
+    if [failures gt 0] [ = 1 ]
+    io.print 'stage ok'
+    = 0
+]
+
+fn paragraphs [] int [
+    int p = paint.prose_new []
+    str words = 'One two three four five six seven eight nine ten'
+    paint.prose_text p, words, null, 16.0, 400, 0.0, 24.0, 160.0
+    int rows = paint.prose_rows p
+    check 'wraps', [rows gt 1 and paint.prose_w p le 161.0]
+    check 'line height', [paint.prose_h p eq [rows mul 24.0]]
+    check 'rows follow', [paint.prose_row_start p, 1 ge paint.prose_row_end p, 0]
+    check 'first byte', [paint.prose_at p, 0.0, 5.0 eq 0]
+    int k = 0
+    while [k lt str.len words] [
+        int r = paint.prose_row p, k
+        int back = paint.prose_at p, [paint.prose_caret p, k add 0.01], [paint.prose_row_y p, r add 4.0]
+        if [back ne k] [
+            check 'there and back', false
+            break
+        ]
+        k = k add 1
+    ]
+    # Another weight makes the same words wider.
+    paint.prose_text p, 'wide', null, 16.0, 400, 0.0, 24.0, 0.0
+    float plain = paint.prose_w p
+    paint.prose_weigh p, 0, 4, 900
+    check 'heavy is wider', [paint.prose_w p ge plain]
+    check 'one part', [paint.prose_parts p, 0, 1, 3 eq 1 and paint.prose_part_from 0 gt 0.0 and paint.prose_part_to 0 lt paint.prose_w p]
+    # Two bytes make one letter here, and a caret never stands between them.
+    paint.prose_text p, 'дом', null, 16.0, 400, 0.0, 24.0, 0.0
+    check 'over a letter', [paint.prose_step p, 0, 1, 0 eq 2]
+    check 'counts words', [paint.text_words 'It is, or it does not count.' eq 7]
+    check 'counts nothing', [paint.text_words ' ... ' eq 0]
+    stage.stage_begin 0
+    paint.paint_prose p, 20.0, 20.0, 16777215, 255
+    paint.finish []
+    int lit = 0
+    int y = 20
+    while [y lt 44] [
+        int x = 20
+        while [x lt 60] [
+            if [pixel x, y ne 0] [ lit = lit add 1 ]
+            x = x add 1
+        ]
+        y = y add 1
+    ]
+    check 'draws letters', [lit gt 40]
+    stage.stage_end []
+    = paint.prose_free p
+]
+# A layer is drawn as one, moved and half seen.
+fn layers [] int [
+    stage.stage_begin 0
+    if [paint.paint_layer 10.0, 10.0, 40.0, 40.0] [
+        paint.paint_fill 20.0, 20.0, 10.0, 10.0, 16777215, 255
+        paint.paint_fill 20.0, 20.0, 10.0, 10.0, 255, 255
+        paint.paint_layer_end 1.0, 0.0, 0.0, 30.0, 0.0, 128
+    ] else [ check 'has a layer', false ]
+    paint.finish []
+    int seen = pixel 55, 25
+    check 'layer moved', [pixel 25, 25 eq 0 and seen ne 0]
+    # Only the upper box shows through, at half its strength.
+    check 'layer is one', [seen gt 120 and seen lt 136]
+    = stage.stage_end []
+]
+# Some window managers send every press two times.
+fn button [int kind] int [
+    event[0] = kind
+    event[4] = id
+    event[5] = 0
+    event[6] = 65792 add 1
+    = SDL_PushEvent event
+]
+fn twice [] int [
+    while [stage.stage_wait 0 ne 0] [ ]
+    button 1025
+    button 1025
+    button 1026
+    button 1026
+    int downs = 0
+    int ups = 0
+    int kind = stage.stage_wait 0
+    while [kind ne 0] [
+        if [kind eq stage.stage_down] [ downs = downs add 1 ]
+        if [kind eq stage.stage_up] [ ups = ups add 1 ]
+        kind = stage.stage_wait 0
+    ]
+    = check 'one press', [downs eq 1 and ups eq 1]
+]
+
+fn drawing_twice [] int [
+    stage.stage_begin 0
+    paint.paint_fill 10, 10, 1, 1, 255, 255
+    paint.finish []
+    check 'scaled', [[pixel 20, 20] eq 255 and [pixel 21, 21] eq 255 and [pixel 22, 22] eq 0]
+    = stage.stage_end []
+]

@@ -1,0 +1,49 @@
+use '../src/view.zn' as view
+use '../src/reactive.zn' as state
+use '../src/inspector.zn' as inspector
+use '../src/layout.zn' as layout
+
+fn main [] int [
+    view.reset_view []
+    if [view.pending_repaint_reasons [] ne 0] [ = 1 ]
+    view.invalidate []
+    view.note_layout []
+    int reasons = view.pending_repaint_reasons []
+    if [reasons band view.repaint_view eq 0] [ = 2 ]
+    if [reasons band view.repaint_layout eq 0] [ = 3 ]
+    if [reasons band view.repaint_invalidate eq 0] [ = 4 ]
+    view.painted []
+    if [view.pending_repaint_reasons [] ne 0] [ = 5 ]
+    if [view.last_frame_reasons [] ne reasons] [ = 6 ]
+    view.painted []
+    if [view.last_frame_reasons [] ne 0] [ = 7 ]
+    if [not view.init_view []] [ = 8 ]
+    int value = state.state_int 1
+    if [view.number value eq 0] [ = 9 ]
+    view.update_bindings []
+    view.painted []
+    state.set_int value, 2
+    view.update_bindings []
+    if [view.pending_repaint_reasons [] band view.repaint_binding eq 0] [ = 10 ]
+    str dump = inspector.inspect_tree []
+    if [not dump] [ = 11 ]
+    io.print dump
+    sys.free dump
+    int button = view.button 'Click'
+    if [button eq 0] [ = 12 ]
+    view.layout_view 320, 240
+    if [view.pending_repaint_reasons [] band view.repaint_layout eq 0] [ = 13 ]
+    view.painted []
+    layout.Rect area = view.bounds button
+    view.pointer_move [area.x add 1], [area.y add 1]
+    if [view.pending_repaint_reasons [] band view.repaint_interaction eq 0] [ = 14 ]
+    view.painted []
+    view.pointer_move [area.x add 1], [area.y add 1]
+    if [view.pending_repaint_reasons [] ne 0] [ = 15 ]
+    view.note_manual []
+    view.painted []
+    if [view.last_frame_reasons [] ne view.repaint_manual] [ = 16 ]
+    view.reset_view []
+    state.reset []
+    = 0
+]

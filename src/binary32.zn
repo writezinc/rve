@@ -1,0 +1,52 @@
+# Zinc floats are C doubles. SDL also uses C floats, in memory and in
+# registers, so their bits are packed and unpacked here.
+ptr float slot = null
+ptr int words = null
+
+pub fn pack [float value] int [
+    if [not slot] [
+        slot = sys.alloc 1
+        words = slot as ptr int
+    ]
+    slot[0] = value
+    int low = words[0]
+    int high = words[1]
+    int sign = high band [1 shl 31]
+    int exponent = [high shr 20] band 2047
+    if [exponent lt 897] [ = sign ]
+    if [exponent gt 1150] [ = sign bor 2139095039 ]
+    int fraction = [[high band 1048575] shl 3] bor [[low shr 29] band 7]
+    = sign bor [[[exponent sub 896] shl 23] add fraction add [[low shr 28] band 1]]
+]
+
+# Tiny and non-finite values become zero.
+pub fn unpack [int bits] float [
+    if [not slot] [
+        slot = sys.alloc 1
+        words = slot as ptr int
+    ]
+    int exponent = [bits shr 23] band 255
+    if [exponent eq 0 or exponent eq 255] [ = 0.0 ]
+    int fraction = bits band 8388607
+    words[0] = fraction shl 29
+    words[1] = [bits band [1 shl 31]] bor [[exponent add 896] shl 20] bor [fraction shr 3]
+    = slot[0]
+]
+
+# A C float argument is read from the low half of the register that holds a
+# double, and a C float result comes back the same way.
+pub fn argument [float value] float [
+    int bits = pack value
+    words[0] = bits
+    words[1] = 0
+    = slot[0]
+]
+
+pub fn result [float raw] float [
+    if [not slot] [
+        slot = sys.alloc 1
+        words = slot as ptr int
+    ]
+    slot[0] = raw
+    = unpack words[0]
+]

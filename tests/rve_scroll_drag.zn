@@ -1,0 +1,42 @@
+use '../src/view.zn' as view
+use '../src/layout.zn' as layout
+use '../src/reactive.zn' as state
+
+fn main [] int [
+    if [not view.init_view []] [ = 1 ]
+    int viewport = view.scroll 80
+    view.button 'one'
+    view.button 'two'
+    view.button 'three'
+    view.end []
+    view.layout_view 260, 300
+    layout.Rect area = view.bounds viewport
+    layout.Rect thumb = view.scrollbar_thumb viewport
+    if [thumb.h le 0] [ = 2 ]
+    int maximum = view.scroll_max viewport
+    if [maximum le 0 or view.scroll_max 0 ne [0 sub 1]] [ = 6 ]
+    if [not view.scroll_to viewport, 2147483647 or view.scroll_offset viewport ne maximum] [ = 7 ]
+    if [view.scroll_to viewport, maximum] [ = 8 ]
+    if [not view.scroll_to viewport, [0 sub 1] or view.scroll_offset viewport ne 0] [ = 9 ]
+    view.layout_view 260, 300
+    thumb = view.scrollbar_thumb viewport
+    int x = area.x add area.w sub 2
+    view.pointer_down x, [thumb.y add 1]
+    view.pointer_move x, [area.y add area.h]
+    view.layout_view 260, 300
+    view.pointer_up x, [area.y add area.h]
+    view.layout_view 260, 300
+    if [view.scroll_offset viewport ne [view.scroll_content_height viewport] sub area.h] [ = 3 ]
+    thumb = view.scrollbar_thumb viewport
+    view.pointer_down x, [thumb.y add thumb.h sub 1]
+    view.pointer_move x, area.y
+    view.layout_view 260, 300
+    view.pointer_up x, area.y
+    if [view.scroll_offset viewport ne 0] [ = 4 ]
+    view.pointer_down x, [area.y add area.h sub 1]
+    view.pointer_up x, [area.y add area.h sub 1]
+    if [view.scroll_offset viewport le 0] [ = 5 ]
+    view.reset_view []
+    state.reset []
+    = 0
+]

@@ -1,0 +1,278 @@
+use './inspection_data.zn' as data
+use './layout.zn' as layout
+
+extern fn fopen [str path, str mode] ptr char
+extern fn fread [ptr char destination, long size, long count, ptr char file] long
+extern fn ferror [ptr char file] int
+extern fn fclose [ptr char file] int
+
+pub struct Inspection [
+    ptr data.Record records
+    int count
+    int pending_repaint
+    int last_repaint
+    bool has_repaint
+]
+
+struct Reader [
+    bytes data
+    int size
+    int position
+    bool failed
+]
+
+fn empty_inspection_record [] data.Record [
+    layout.Rect area = layout.rect 0, 0, 0, 0
+    = data.Record [0, 0, area, 0, '', '', 0, 0, 0, 0, '', false, false, false, false, false, 0, '']
+]
+
+fn next_snapshot_byte [ptr Reader reader] int [
+    if [reader[0].position ge reader[0].size] [ = 0 sub 1 ]
+    = bytes.at reader[0].data, reader[0].position
+]
+
+fn consume_snapshot_byte [ptr Reader reader, int token] bool [
+    if [next_snapshot_byte reader ne token] [
+        reader[0].failed = true
+        = false
+    ]
+    reader[0].position = reader[0].position add 1
+    = true
+]
+
+fn read_snapshot_number [ptr Reader reader, int delimiter, bool signed] int [
+    if [reader[0].failed] [ = 0 ]
+    bool negative = false
+    if [signed and next_snapshot_byte reader eq 45] [
+        consume_snapshot_byte reader, 45
+        negative = true
+    ]
+    int ch = next_snapshot_byte reader
+    if [ch lt 48 or ch gt 57] [
+        reader[0].failed = true
+        = 0
+    ]
+    int result = 0
+    int maximum_digit = 7
+    if [negative] [ maximum_digit = 8 ]
+    # Accumulate in the negative range so -2147483648 is representable.
+    while [ch ge 48 and ch le 57] [
+        int digit = ch sub 48
+        if [result lt 0 sub 214748364 or result eq 0 sub 214748364 and digit gt maximum_digit] [
+            reader[0].failed = true
+            = 0
+        ]
+        result = result mul 10 sub digit
+        reader[0].position = reader[0].position add 1
+        ch = next_snapshot_byte reader
+    ]
+    if [not consume_snapshot_byte reader, delimiter] [ = 0 ]
+    if [negative] [ = result ]
+    = 0 sub result
+]
+
+fn valid_snapshot_text [bytes source, int start, int length] bool [
+    int position = start
+    int end = start add length
+    while [position lt end] [
+        int head = bytes.at source, position
+        if [head eq 0] [ = false ]
+        position = position add 1
+        if [head lt 128] [ continue ]
+        int tails = 0
+        if [head ge 194 and head le 223] [ tails = 1 ]
+        if [head ge 224 and head le 239] [ tails = 2 ]
+        if [head ge 240 and head le 244] [ tails = 3 ]
+        if [tails eq 0 or tails gt end sub position] [ = false ]
+        int first = bytes.at source, position
+        if [head eq 224 and first lt 160 or head eq 237 and first gt 159] [ = false ]
+        if [head eq 240 and first lt 144 or head eq 244 and first gt 143] [ = false ]
+        while [tails gt 0] [
+            int tail = bytes.at source, position
+            if [[tail band 192] ne 128] [ = false ]
+            position = position add 1
+            tails = tails sub 1
+        ]
+    ]
+    = true
+]
+
+fn read_snapshot_field [ptr Reader reader, int delimiter] str [
+    int length = read_snapshot_number reader, 58, false
+    if [reader[0].failed or length ge reader[0].size sub reader[0].position] [
+        reader[0].failed = true
+        = null
+    ]
+    if [not valid_snapshot_text reader[0].data, reader[0].position, length] [
+        reader[0].failed = true
+        = null
+    ]
+    bytes slice = bytes.slice reader[0].data, reader[0].position, [reader[0].position add length]
+    reader[0].position = reader[0].position add length
+    str value = null
+    if [slice] [
+        value = bytes.to_str slice
+        bytes.free slice
+    ]
+    if [not value or not consume_snapshot_byte reader, delimiter] [
+        reader[0].failed = true
+        if [value] [ sys.free value ]
+        = null
+    ]
+    = value
+]
+
+fn snapshot_has_id [ptr Inspection snapshot, int id] bool [
+    int i = 0
+    while [i lt snapshot[0].count] [
+        if [snapshot[0].records[i].id eq id] [ = true ]
+        i = i add 1
+    ]
+    = false
+]
+
+fn read_snapshot_record [ptr Reader reader, ptr Inspection snapshot] bool [
+    int id = read_snapshot_number reader, 9, false
+    int parent = read_snapshot_number reader, 9, false
+    int kind = read_snapshot_number reader, 9, false
+    int x = read_snapshot_number reader, 9, true
+    int y = read_snapshot_number reader, 9, true
+    int w = read_snapshot_number reader, 9, false
+    int h = read_snapshot_number reader, 9, false
+    int flags = read_snapshot_number reader, 9, false
+    int binding = read_snapshot_number reader, 9, false
+    int revision = read_snapshot_number reader, 9, false
+    int left = read_snapshot_number reader, 9, false
+    int right = read_snapshot_number reader, 9, false
+    int number = read_snapshot_number reader, 9, true
+    if [reader[0].failed or id le 0 or kind le 0 or flags gt 31 or snapshot_has_id snapshot, id] [ = false ]
+    if [parent ne 0 and not snapshot_has_id snapshot, parent] [ = false ]
+    str role = read_snapshot_field reader, 9
+    str name = read_snapshot_field reader, 9
+    str value = read_snapshot_field reader, 9
+    str source = read_snapshot_field reader, 10
+    if [reader[0].failed] [
+        if [role] [ sys.free role ]
+        if [name] [ sys.free name ]
+        if [value] [ sys.free value ]
+        if [source] [ sys.free source ]
+        = false
+    ]
+    layout.Rect area = layout.rect x, y, w, h
+    bool focused = [flags band 1] ne 0
+    bool hovered = [flags band 2] ne 0
+    bool pressed = [flags band 4] ne 0
+    bool focusable = [flags band 8] ne 0
+    bool has_number = [flags band 16] ne 0
+    snapshot[0].records[snapshot[0].count] = data.Record [id, parent, area, kind, role, name, binding, revision, left, right, source, focused, hovered, pressed, focusable, has_number, number, value]
+    snapshot[0].count = snapshot[0].count add 1
+    = true
+]
+
+fn read_snapshot_header [ptr Reader reader, ptr Inspection snapshot] bool [
+    str header = 'RVE-INSPECTION\t'
+    int i = 0
+    while [i lt str.len header] [
+        if [not consume_snapshot_byte reader, [str.at header, i]] [ = false ]
+        i = i add 1
+    ]
+    int version = read_snapshot_number reader, 10, false
+    if [reader[0].failed or version lt 1 or version gt 2] [ = false ]
+    if [version eq 2] [
+        snapshot[0].pending_repaint = read_snapshot_number reader, 9, false
+        snapshot[0].last_repaint = read_snapshot_number reader, 10, false
+        if [reader[0].failed or snapshot[0].pending_repaint gt 63 or snapshot[0].last_repaint gt 63] [ = false ]
+        snapshot[0].has_repaint = true
+    ]
+    = true
+]
+
+pub fn close_inspection [ptr Inspection snapshot] int [
+    if [not snapshot] [ = 0 ]
+    int i = 0
+    while [i lt snapshot[0].count] [
+        data.Record record = snapshot[0].records[i]
+        sys.free record.role
+        sys.free record.name
+        sys.free record.value
+        sys.free record.source
+        i = i add 1
+    ]
+    sys.free snapshot[0].records
+    sys.free snapshot
+    = 0
+]
+
+pub fn inspection_count [ptr Inspection snapshot] int [
+    if [not snapshot] [ = 0 ]
+    = snapshot[0].count
+]
+
+pub fn inspection_has_repaint [ptr Inspection snapshot] bool [
+    if [not snapshot] [ = false ]
+    = snapshot[0].has_repaint
+]
+
+pub fn inspection_pending_repaint [ptr Inspection snapshot] int [
+    if [not snapshot] [ = 0 ]
+    = snapshot[0].pending_repaint
+]
+
+pub fn inspection_last_repaint [ptr Inspection snapshot] int [
+    if [not snapshot] [ = 0 ]
+    = snapshot[0].last_repaint
+]
+
+# Strings in the result borrow storage until close_inspection.
+pub fn inspection_at [ptr Inspection snapshot, int index] data.Record [
+    if [not snapshot or index lt 0 or index ge snapshot[0].count] [ = empty_inspection_record [] ]
+    = snapshot[0].records[index]
+]
+
+fn parse_snapshot [bytes source, int length] ptr Inspection [
+    ptr Reader reader = sys.alloc 1
+    ptr Inspection snapshot = sys.alloc 1
+    ptr data.Record records = sys.alloc 1024
+    if [not reader or not snapshot or not records] [
+        if [reader] [ sys.free reader ]
+        if [snapshot] [ sys.free snapshot ]
+        if [records] [ sys.free records ]
+        = null
+    ]
+    reader[0] = Reader [source, length, 0, false]
+    snapshot[0] = Inspection [records, 0, 0, 0, false]
+    bool success = read_snapshot_header reader, snapshot
+    while [success and reader[0].position lt length] [
+        if [snapshot[0].count eq 1024] [
+            success = false
+        ] else [
+            success = read_snapshot_record reader, snapshot
+        ]
+    ]
+    sys.free reader
+    if [not success] [
+        close_inspection snapshot
+        = null
+    ]
+    = snapshot
+]
+
+# Reads at most 16 MiB and accepts at most 1024 parent-before-child records.
+# Invalid input returns null and never changes the live RVE application.
+pub fn open_inspection [str path] ptr Inspection [
+    if [str.len path eq 0] [ = null ]
+    ptr char file = fopen path, 'rb'
+    if [not file] [ = null ]
+    bytes source = bytes.alloc 16777217
+    if [not source] [
+        fclose file
+        = null
+    ]
+    int length = fread [bytes.ptr source], 1, 16777217, file
+    int failed = ferror file
+    fclose file
+    ptr Inspection snapshot = null
+    if [failed eq 0 and length le 16777216] [ snapshot = parse_snapshot source, length ]
+    bytes.free source
+    = snapshot
+]

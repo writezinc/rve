@@ -1,0 +1,80 @@
+use 'rve' as ui
+use '../../../../src/app.zn' as app
+use '../../../../src/view.zn' as view
+
+extern fn SDL_GetTicks [] int
+extern fn puts [str message] int
+
+fn report [str label, int started] int [
+    int elapsed = SDL_GetTicks [] sub started
+    str number = int.str elapsed
+    str message = str.concat label, number
+    puts message
+    sys.free message
+    sys.free number
+    = 0
+]
+
+fn main [] int [
+    int started = SDL_GetTicks []
+    if [not ui.window 'RVE benchmark', 640, 480] [ = 1 ]
+    int source = ui.state_int 1
+    int factor = ui.state_int 2
+    int product = ui.derive_mul source, factor
+    int scroll = ui.scroll 350
+    int index = 0
+    while [index lt 300] [
+        if [ui.number product eq 0] [ = 2 ]
+        index = index add 1
+    ]
+    ui.end []
+    if [not ui.show []] [ = 3 ]
+    report 'create_show_ms=', started
+
+    started = SDL_GetTicks []
+    index = 0
+    while [index lt 100000] [
+        ui.set_int source, index
+        index = index add 1
+    ]
+    if [ui.get_int product ne 199998] [ = 4 ]
+    report 'updates_100000_ms=', started
+
+    started = SDL_GetTicks []
+    index = 0
+    while [index lt 1000] [
+        ui.scroll_by scroll, 30
+        view.layout_view 640, 480
+        view.update_bindings []
+        index = index add 1
+    ]
+    report 'layout_binding_1000_ms=', started
+
+    started = SDL_GetTicks []
+    index = 0
+    while [index lt 1000] [
+        ui.set_int source, index
+        if [not app.render_frame []] [ = 8 ]
+        index = index add 1
+    ]
+    if [ui.get_int product ne 1998] [ = 9 ]
+    report 'update_render_present_1000_ms=', started
+    ui.close []
+
+    started = SDL_GetTicks []
+    int cycle = 0
+    while [cycle lt 25] [
+        if [not ui.window 'RVE lifecycle', 320, 240] [ = 5 ]
+        int text = ui.state_text 'RVE'
+        int item = 0
+        while [item lt 100] [
+            if [ui.text_from text eq 0] [ = 6 ]
+            item = item add 1
+        ]
+        if [not ui.show []] [ = 7 ]
+        ui.close []
+        cycle = cycle add 1
+    ]
+    report 'lifecycle_25_ms=', started
+    = 0
+]

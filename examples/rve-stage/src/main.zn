@@ -1,0 +1,320 @@
+# Everything a stage can draw, on one page. Move the pointer over the boxes to
+# change its shape, type in the field, drop a file, press Ctrl and + or - to
+# zoom, Escape to leave.
+use 'rve' as ui
+
+extern fn getenv [str name] str
+extern fn sin [float x] float
+extern fn cos [float x] float
+
+int back = 1842461
+int panel = 2435115
+int raised = 3158839
+int ink = 15592943
+int soft = 10921646
+int accent = 9346047
+int warm = 16098891
+
+str home = 's2 M4 11l8-7 8 7v9H4z|o40 M10 20v-6h4v6z'
+str magnet = 's2.4 M6 4v8a6 6 0 0 0 12 0V4|s2.4o45 M4 8h4M16 8h4'
+str eye = 's2 M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z|M12 9a3 3 0 1 1 0 6 3 3 0 0 1 0-6z'
+str gear = 's2 M12 8.5a3.5 3.5 0 1 0 .01 0z|s2.6o50 M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1'
+str play = 'M7 4.6c0-1.2 1.3-2 2.4-1.3l10.2 7.4c.9.6.9 2 0 2.6L9.4 20.7C8.3 21.400 7 20.6 7 19.400z'
+str curve = 's2.2 M3 20C12 20 12 4 21 4|o45 M1 18h4v4H1zM19 2h4v4h-4z'
+str quad = 's2 M3 17Q7.500 3 12 12T21 7'
+
+ptr float xy = null
+float mouse_x = 0.0
+float mouse_y = 0.0
+str typed = null
+str dropped = null
+bool typing = false
+int picture = 0
+
+fn inside [float x, float y, float w, float h] bool [
+    = mouse_x ge x and mouse_y ge y and mouse_x lt [x add w] and mouse_y lt [y add h]
+]
+
+fn title [float x, float y, str text] int [
+    ui.paint_text x, y, text, 11, 600, soft, 255
+    = 0
+]
+
+fn boxes [float x, float y] int [
+    title x, y, 'Rounded boxes, rings and shadows'
+    y = y add 24
+    int i = 0
+    while [i lt 7] [
+        float r = i mul 4 add 3
+        float at = x add [i mul 72]
+        ui.paint_round at, y, 60, 60, r, raised, 255
+        ui.paint_ring at, y, 60, 60, r, 1, accent, 255
+        ui.paint_ring [at add 6], [y add 6], 48, 48, [r sub 3], 2, warm, 200
+        i = i add 1
+    ]
+    y = y add 80
+    ui.paint_shadow x, [y add 6], 150, 70, 12, 24, 0, 150
+    ui.paint_round x, y, 150, 70, 12, raised, 255
+    ui.paint_text [x add 16], [y add 14], 'Shadow below', 13, 500, ink, 255
+    ui.paint_text [x add 16], [y add 34], 'blur 24', 11, 400, soft, 255
+    ui.paint_round [x add 176], y, 150, 28, 14, accent, 255
+    ui.paint_text [x add 220], [y add 6], 'Button', 13, 600, back, 255
+    ui.paint_round [x add 176], [y add 42], 34, 20, 10, accent, 255
+    ui.paint_dot [x add 200], [y add 52], 7.5, 16777215, 255
+    ui.paint_round [x add 222], [y add 42], 34, 20, 10, raised, 255
+    ui.paint_dot [x add 232], [y add 52], 7.5, soft, 255
+    # A color field: white to a hue, and nothing to black over it.
+    ui.paint_gradient [x add 352], y, 100, 70, 8, 16777215, 16711680, false, 255
+    ui.paint_gradient_alpha [x add 352], y, 100, 70, 8, 0, 0, 0, 255, true
+    ui.paint_gradient [x add 464], y, 14, 70, 7, accent, warm, true, 255
+    = 0
+]
+
+fn graph [float x, float y, float w, float h, float time] int [
+    title x, y, 'Lines through 200 points, polygons and dots'
+    y = y add 24
+    ui.paint_round x, y, w, h, 10, panel, 255
+    ui.paint_clip x, y, w, h
+    int i = 1
+    while [i lt 10] [
+        ui.paint_line [x add [w mul i div 10.0]], y, [x add [w mul i div 10.0]], [y add h], 1, raised, 255
+        i = i add 1
+    ]
+    int line = 0
+    while [line lt 4] [
+        i = 0
+        while [i lt 200] [
+            float t = i div 199.0
+            xy[i mul 2] = x add [t mul w]
+            xy[i mul 2 add 1] = y add [h div 2.0] add [[sin [t mul 9.0 add time add line]] mul h mul 0.4 mul [cos [t mul 3.0 add line]]]
+            i = i add 1
+        ]
+        int color = match line [
+            is 0 [ 15684701 ]
+            is 1 [ 6935418 ]
+            is 2 [ 6004223 ]
+            else [ 16109407 ]
+        ]
+        ui.paint_poly xy, 200, false, [1.0 add [line mul 0.5]], color, 255
+        i = 0
+        while [i lt 200] [
+            float px = xy[i mul 2]
+            float py = xy[i mul 2 add 1]
+            # Keyframes: a diamond is a polygon with four corners.
+            xy[400] = px
+            xy[401] = py sub 6
+            xy[402] = px add 6
+            xy[403] = py
+            xy[404] = px
+            xy[405] = py add 6
+            xy[406] = px sub 6
+            xy[407] = py
+            diamond color
+            i = i add 40
+        ]
+        line = line add 1
+    ]
+    ui.paint_line [x add 10], [y add h sub 10], [x add 120], [y add 20], 3, ink, 120
+    ui.paint_unclip []
+    = 0
+]
+
+ptr float corners = null
+fn diamond [int color] int [
+    int i = 0
+    while [i lt 8] [
+        corners[i] = xy[400 add i]
+        i = i add 1
+    ]
+    ui.paint_shape corners, 4, back, 255
+    ui.paint_poly corners, 4, true, 1.5, color, 255
+    = 0
+]
+
+fn words [float x, float y] int [
+    title x, y, 'Weights 100 to 900, kept digits, long names'
+    y = y add 22
+    int i = 1
+    while [i le 9] [
+        float w = ui.paint_text x, y, 'Layer Position', 15, [i mul 100], ink, 255
+        ui.paint_text [x add w add 14], [y add 3], 'g y 0:00:12:08 fi – ä é ß', 11, [i mul 100], soft, 255
+        y = y add 22
+        i = i add 1
+    ]
+    ui.text_numbers true
+    ui.paint_text x, y, '0:00:11:11', 13, 500, accent, 255
+    ui.text_numbers false
+    ui.paint_text [x add 90], y, '0:00:11:11', 13, 500, accent, 255
+    ui.paint_text_fit [x add 180], y, 'Background gradient with a very long name', 13, 400, ink, 255, 130
+    = 0
+]
+
+fn icons [float x, float y, float time] int [
+    title x, y, 'Icons at 14, 18, 24, 32 and 48'
+    y = y add 24
+    arr str 7 all = [home, magnet, eye, gear, play, curve, quad]
+    int row = 0
+    while [row lt 5] [
+        int size = match row [
+            is 0 [ 14 ]
+            is 1 [ 18 ]
+            is 2 [ 24 ]
+            is 3 [ 32 ]
+            else [ 48 ]
+        ]
+        int i = 0
+        while [i lt 7] [
+            ui.paint_icon all[i], [x add [i mul 60]], y, size, ink, 255
+            i = i add 1
+        ]
+        y = y add size add 12
+        row = row add 1
+    ]
+    ui.paint_icon_turned gear, [x add 430], [y sub 60], 48, accent, 255, [time mul 40.0]
+    = 0
+]
+
+fn pictures [float x, float y] int [
+    title x, y, 'Images: sharp, smooth, see-through'
+    y = y add 24
+    ui.paint_image picture, x, y, 96, 96, 255, false
+    ui.paint_image picture, [x add 108], y, 96, 96, 255, true
+    ui.paint_image picture, [x add 216], y, 96, 96, 110, true
+    ui.paint_image picture, [x add 324], y, 24, 24, 255, true
+    ui.paint_ring x, y, 96, 96, 0, 1, 16777215, 60
+    = 0
+]
+
+fn cursors [float x, float y] int [
+    title x, y, 'Pointers'
+    y = y add 22
+    arr str 12 names = ['arrow', 'hand', 'text', 'ew', 'ns', 'nwse', 'nesw', 'move', 'cross', 'grab', 'no', 'none']
+    int over = 0
+    int i = 0
+    while [i lt 12] [
+        float left = x add [[i mod 6] mul 78]
+        float top = y add [[i div 6] mul 34]
+        int color = panel
+        if [inside left, top, 72, 28] [
+            color = raised
+            over = i
+        ]
+        ui.paint_round left, top, 72, 28, 7, color, 255
+        float w = ui.text_measure names[i], 12, 500
+        ui.paint_text [left add 36.0 sub [w div 2.0]], [top add 6], names[i], 12, 500, ink, 255
+        i = i add 1
+    ]
+    = over
+]
+
+fn field [float x, float y] int [
+    title x, y, 'Typing'
+    y = y add 22
+    ui.paint_round x, y, 300, 32, 8, panel, 255
+    int color = raised
+    if [typing] [ color = accent ]
+    ui.paint_ring x, y, 300, 32, 8, 1, color, 255
+    ui.paint_text [x add 10], [y add 8], typed, 13, 400, ink, 255
+    float caret = x add 10 add [ui.text_caret typed, 13, 400, [str.len typed]]
+    if [typing] [ ui.paint_fill caret, [y add 7], 1, 18, accent, 255 ]
+    ui.stage_typing typing, caret, y, 1, 32
+    if [dropped] [ ui.paint_text_fit [x add 316], [y add 8], dropped, 12, 400, soft, 255, 200 ]
+    = 0
+]
+
+fn draw [float time] int [
+    if [not ui.stage_begin back] [ = 0 ]
+    boxes 24, 20
+    icons 580, 20, time
+    words 24, 226
+    graph 440, 290, [ui.stage_w [] sub 464], 260, time
+    pictures 24, 476
+    int cursor = cursors 24, 612
+    field 540, 612
+    ui.stage_cursor cursor
+    = 1
+]
+
+fn checker [] int [
+    ptr int pixels = sys.alloc 256
+    int i = 0
+    while [i lt 256] [
+        int x = i mod 16
+        int y = i div 16
+        int alpha = 255
+        if [[x add y] mod 2 eq 1] [ alpha = 90 ]
+        pixels[i] = [alpha shl 24] bor [[x mul 17] shl 16] bor [[y mul 17] shl 8] bor 160
+        i = i add 1
+    ]
+    picture = ui.image_new 16, 16
+    ui.image_put picture, pixels, 16, 16
+    sys.free pixels
+    = 0
+]
+
+fn keep [str old, str new] str [
+    if [old] [ sys.free old ]
+    = new
+]
+
+fn main [] int [
+    if [not ui.stage_open 'RVE stage', 1100, 710] [ = 1 ]
+    ui.stage_minimum 640, 480
+    ui.stage_font 'Inter'
+    xy = sys.alloc 408
+    corners = sys.alloc 8
+    typed = str.slice 'Écrire', 0, 7
+    checker []
+    float zoom = 1.0
+    str picked = getenv 'RVE_STAGE_ZOOM'
+    if [picked] [ zoom = [[str.at picked, 0] sub 48] add [[[str.at picked, 2] sub 48] div 10.0] add [[[str.at picked, 3] sub 48] div 100.0] ]
+    ui.stage_zoom zoom
+    str shot = getenv 'RVE_STAGE_SHOT'
+    if [shot] [
+        draw 0.0
+        bool ok = ui.stage_shot shot
+        ui.stage_close []
+        if [ok] [ = 0 ]
+        = 1
+    ]
+    bool running = true
+    while [running] [
+        int event = ui.stage_wait 16
+        while [event ne 0] [
+            if [event eq ui.stage_quit] [ running = false ]
+            if [event eq ui.stage_move or event eq ui.stage_down] [
+                mouse_x = ui.stage_x []
+                mouse_y = ui.stage_y []
+            ]
+            if [event eq ui.stage_down] [ typing = inside 540, 634, 300, 32 ]
+            if [event eq ui.stage_text] [ typed = keep typed, [str.concat typed, [ui.stage_input []]] ]
+            if [event eq ui.stage_drop] [ dropped = keep dropped, [str.slice [ui.stage_input []], 0, [str.len [ui.stage_input []]]] ]
+            if [event eq ui.stage_key] [
+                int code = ui.stage_code []
+                if [code eq 27] [ running = false ]
+                if [code eq 8 and [str.len typed] gt 0] [
+                    int end = [str.len typed] sub 1
+                    while [end gt 0 and [[str.at typed, end] band 192] eq 128] [ end = end sub 1 ]
+                    typed = keep typed, [str.slice typed, 0, end]
+                ]
+                if [ui.stage_ctrl [] and [code eq 61 or code eq 45]] [
+                    if [code eq 61] [ zoom = zoom add 0.25 ]
+                    else [ zoom = zoom sub 0.25 ]
+                    if [zoom lt 0.5] [ zoom = 0.5 ]
+                    if [zoom gt 3.0] [ zoom = 3.0 ]
+                    ui.stage_zoom zoom
+                ]
+            ]
+            event = ui.stage_wait 0
+        ]
+        draw [[ui.stage_ticks []] div 1000.0]
+        ui.stage_end []
+    ]
+    ui.image_free picture
+    ui.stage_close []
+    sys.free xy
+    sys.free corners
+    sys.free typed
+    if [dropped] [ sys.free dropped ]
+    = 0
+]

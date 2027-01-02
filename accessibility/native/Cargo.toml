@@ -1,0 +1,13 @@
+[package]
+name = "rve-accesskit"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.87"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+accesskit = "0.24.1"
+accesskit_unix = "0.22.1"

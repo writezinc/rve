@@ -1,0 +1,56 @@
+use 'rve' as ui
+extern fn SDL_GetPerformanceCounter [] long
+extern fn SDL_GetPerformanceFrequency [] long
+
+fn main [] int [
+    if [not ui.window 'Virtual benchmark', 480, 520] [ = 1 ]
+    int first = ui.state_int 0
+    int viewport = ui.virtual_scroll 320, first, 9984, 40
+    if [viewport eq 0] [ = 2 ]
+    ptr int labels = sys.alloc 16
+    ptr str values = sys.alloc 16
+    if [not labels or not values] [ = 3 ]
+    int i = 0
+    while [i lt 16] [
+        labels[i] = ui.state_text ''
+        if [labels[i] eq 0 or ui.text_from labels[i] eq 0] [ = 4 ]
+        i = i add 1
+    ]
+    ui.end []
+    if [not ui.show []] [ = 5 ]
+    float frequency = SDL_GetPerformanceFrequency [] as float
+    if [frequency le 0.0] [ = 12 ]
+    int frame = 0
+    while [frame lt 200] [
+        float started = SDL_GetPerformanceCounter [] as float
+        if [not ui.scroll_virtual_rows viewport, 1] [ = 6 ]
+        i = 0
+        while [i lt 16] [
+            str number = int.str [frame add i add 1]
+            if [not number] [ = 7 ]
+            values[i] = str.concat 'Item ', number
+            sys.free number
+            if [not values[i]] [ = 8 ]
+            i = i add 1
+        ]
+        bool ok = ui.update_virtual_text labels, 16, values, 16
+        i = 0
+        while [i lt 16] [ sys.free values[i]
+            i = i add 1 ]
+        if [not ok or not ui.render_frame []] [ = 9 ]
+        float finished = SDL_GetPerformanceCounter [] as float
+        int elapsed = [[[finished sub started] mul 1000000.0] div frequency] as int
+        str value = int.str elapsed
+        str line = str.concat 'frame_us=', value
+        io.print line
+        sys.free line
+        sys.free value
+        frame = frame add 1
+    ]
+    if [ui.virtual_scroll_row viewport ne 200] [ = 10 ]
+    if [not str.eq [ui.get_text labels[0]], 'Item 200'] [ = 11 ]
+    ui.close []
+    sys.free labels
+    sys.free values
+    = 0
+]

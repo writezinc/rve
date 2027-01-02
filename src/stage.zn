@@ -1,0 +1,799 @@
+# A window an application draws by itself, frame by frame. The stage opens the
+# window, brings events and shows what `paint.zn` drew. Positions and sizes are
+# in logical pixels: real pixels divided by the scale of the display and by the
+# zoom the user chose.
+use './binary32.zn' as binary32
+use './paint.zn' as paint
+
+link 'SDL3'
+
+extern fn SDL_InitSubSystem [int flags] int
+extern fn SDL_QuitSubSystem [int flags] int
+extern fn SDL_GetCurrentVideoDriver [] str
+extern fn SDL_GetWindowSurface [ptr char window] ptr char
+extern fn SDL_DestroyWindowSurface [ptr char window] int
+extern fn SDL_GetWindowSizeInPixels [ptr char window, ptr int width, ptr int height] int
+extern fn SDL_GetCurrentDisplayMode [int display] ptr int
+extern fn SDL_GetDisplayForWindow [ptr char window] int
+extern fn SDL_GetError [] str
+extern fn SDL_GetHint [str name] str
+extern fn SDL_SetHint [str name, str value] int
+extern fn SDL_ResetHint [str name] int
+extern fn SDL_CreateWindow [str title, int width, int height, long flags] ptr char
+extern fn SDL_DestroyWindow [ptr char window] int
+extern fn SDL_ShowWindow [ptr char window] int
+extern fn SDL_GetWindowID [ptr char window] int
+extern fn SDL_GetWindowSize [ptr char window, ptr int width, ptr int height] int
+extern fn SDL_SetWindowSize [ptr char window, int width, int height] int
+extern fn SDL_SetWindowMinimumSize [ptr char window, int width, int height] int
+extern fn SDL_SetWindowTitle [ptr char window, str title] int
+extern fn SDL_SetWindowFullscreen [ptr char window, int on] int
+extern fn SDL_SetWindowPosition [ptr char window, int x, int y] int
+extern fn SDL_GetWindowDisplayScale [ptr char window] float
+extern fn SDL_GetDisplayContentScale [int display] float
+extern fn SDL_GetPrimaryDisplay [] int
+extern fn SDL_CreateRenderer [ptr char window, str name] ptr char
+extern fn SDL_DestroyRenderer [ptr char renderer] int
+extern fn SDL_GetRenderOutputSize [ptr char renderer, ptr int width, ptr int height] int
+extern fn SDL_SetRenderVSync [ptr char renderer, int interval] int
+extern fn SDL_RenderPresent [ptr char renderer] int
+extern fn SDL_RenderReadPixels [ptr char renderer, ptr int rect] ptr char
+extern fn SDL_SaveBMP [ptr char surface, str path] int
+extern fn SDL_DestroySurface [ptr char surface] int
+extern fn SDL_WaitEvent [ptr int event] int
+extern fn SDL_WaitEventTimeout [ptr int event, int milliseconds] int
+extern fn SDL_PumpEvents [] int
+extern fn SDL_PeepEvents [ptr int events, int count, int action, int first, int last] int
+extern fn SDL_FlushEvent [int kind] int
+extern fn SDL_GetTicks [] long
+extern fn SDL_Delay [int milliseconds] int
+extern fn SDL_StartTextInput [ptr char window] int
+extern fn SDL_StopTextInput [ptr char window] int
+extern fn SDL_SetTextInputArea [ptr char window, ptr int rect, int cursor] int
+extern fn SDL_GetClipboardText [] str
+extern fn SDL_SetClipboardText [str text] int
+extern fn SDL_free [str text] int
+extern fn SDL_CreateSystemCursor [int kind] ptr char
+extern fn SDL_SetCursor [ptr char cursor] int
+extern fn SDL_DestroyCursor [ptr char cursor] int
+extern fn SDL_ShowCursor [] int
+extern fn SDL_HideCursor [] int
+extern fn SDL_CaptureMouse [int on] int
+extern fn SDL_GetModState [] int
+extern fn SDL_WarpMouseInWindow [ptr char window, float x, float y] int
+extern fn SDL_SetAppMetadata [str name, str version, str identifier] int
+extern fn SDL_GetWindowProperties [ptr char window] int
+extern fn SDL_GetNumberProperty [int props, str name, long other] int
+extern fn SDL_SetWindowHitTest [ptr char window, ptr char test, long data] int
+extern fn SDL_LoadFunction [ptr char library, str name] ptr char
+extern fn SDL_MinimizeWindow [ptr char window] int
+extern fn SDL_MaximizeWindow [ptr char window] int
+extern fn SDL_RestoreWindow [ptr char window] int
+extern fn SDL_RaiseWindow [ptr char window] int
+extern fn SDL_GetWindowFlags [ptr char window] long
+extern fn SDL_GetSystemTheme [] int
+extern fn SDL_OpenURL [str address] int
+
+pub int stage_quit = 1
+pub int stage_redraw = 2
+pub int stage_down = 3
+pub int stage_up = 4
+pub int stage_move = 5
+pub int stage_wheel = 6
+pub int stage_key = 7
+pub int stage_key_up = 8
+pub int stage_text = 9
+pub int stage_compose = 10
+pub int stage_drop = 11
+pub int stage_leave = 12
+pub int stage_blur = 13
+pub int stage_dragged = 14
+
+pub int cursor_arrow = 0
+pub int cursor_hand = 1
+pub int cursor_text = 2
+pub int cursor_ew = 3
+pub int cursor_ns = 4
+pub int cursor_nwse = 5
+pub int cursor_nesw = 6
+pub int cursor_move = 7
+pub int cursor_cross = 8
+pub int cursor_grab = 9
+pub int cursor_no = 10
+pub int cursor_none = 11
+int cursor_count = 12
+
+int sdl_video = 32
+int sdl_window_resizable = 32
+int sdl_window_borderless = 16
+int sdl_window_transparent = 1073741824
+int sdl_window_maximized_flag = 128
+int sdl_window_focused = 512
+int sdl_window_hidden = 8
+int sdl_window_high_density = 8192
+int sdl_quit = 256
+int sdl_system_theme_changed = 264
+int sdl_window_first = 512
+int sdl_window_shown = 514
+int sdl_window_exposed = 516
+int sdl_window_resized = 518
+int sdl_window_pixel_size_changed = 519
+int sdl_window_maximized = 522
+int sdl_window_restored = 523
+int sdl_window_hit_test = 533
+int sdl_window_mouse_leave = 525
+int sdl_window_focus_gained = 526
+int sdl_window_focus_lost = 527
+int sdl_window_close_requested = 528
+int sdl_window_display_changed = 531
+int sdl_window_display_scale_changed = 532
+int sdl_window_last = 767
+int sdl_key_down = 768
+int sdl_key_up = 769
+int sdl_text_editing = 770
+int sdl_text_input = 771
+int sdl_mouse_motion = 1024
+int sdl_mouse_button_down = 1025
+int sdl_mouse_button_up = 1026
+int sdl_mouse_wheel = 1027
+int sdl_drop_file = 4096
+int sdl_render_targets_reset = 8192
+int sdl_render_device_reset = 8193
+int sdl_last_event = 65535
+int sdl_peek = 1
+int sdl_get = 2
+str quit_hint = 'SDL_QUIT_ON_LAST_WINDOW_CLOSE'
+str ime_hint = 'SDL_IME_IMPLEMENTED_UI'
+str driver_hint = 'SDL_RENDER_DRIVER'
+str screen_hint = 'SDL_VIDEO_DRIVER'
+str card_hint = 'SDL_FRAMEBUFFER_ACCELERATION'
+
+struct TextEvent [
+    int kind
+    int reserved
+    int time_low
+    int time_high
+    int window
+    str text
+]
+
+struct DropEvent [
+    int kind
+    int reserved
+    int time_low
+    int time_high
+    int window
+    int x
+    int y
+    str source
+    str data
+]
+
+ptr char g_window = null
+ptr char g_renderer = null
+ptr int g_event = null
+ptr int g_peek = null
+ptr int g_a = null
+ptr int g_b = null
+ptr int g_rect = null
+ptr ptr char g_cursors = null
+bool g_video = false
+bool g_vsync = false
+int g_pixels_w = 0
+int g_pixels_h = 0
+int g_window_w = 0
+int g_window_h = 0
+float g_display_scale = 1.0
+float g_zoom = 1.0
+float g_scale = 1.0
+int g_min_w = 0
+int g_min_h = 0
+int g_cursor = 0
+bool g_typing = false
+int g_presented = 0
+
+float g_x = 0.0
+float g_y = 0.0
+float g_wheel_x = 0.0
+float g_wheel_y = 0.0
+int g_button = 0
+# The buttons that are down, one bit each.
+int g_held = 0
+int g_held_at = 0
+int g_clicks = 0
+int g_code = 0
+bool g_repeat = false
+int g_mods = 0
+str g_input = null
+bool g_frameless = false
+bool g_light = false
+bool g_clear = false
+# No renderer: the frames are drawn into the window itself.
+bool g_direct = false
+bool g_moved = false
+int g_pace = 8
+int g_handle = 0
+
+# What to know before the window opens. A frameless window draws its own bar and
+# buttons. A light one leaves the graphics card alone, which takes much less
+# memory and opens sooner; the frames are drawn by the processor either way. On
+# Wayland that takes X11, which most desktops have beside it. Where they do not,
+# or where it would look blurry, the graphics card shows the frames after all.
+pub fn stage_frameless [bool on] int [
+    g_frameless = on
+    = 1
+]
+pub fn stage_light [bool on] int [
+    g_light = on
+    = 1
+]
+# A window with round corners. Say it once before the window opens, with any
+# radius, so that it can be seen through, and later as often as it changes. A
+# desktop that does not mix windows shows black there: use 0 on one like that.
+# On X11 a light stage also needs SDL_VIDEO_X11_WINDOW_VISUALID to name a visual
+# of 32 bits before anything of SDL runs, or its corners stay square.
+pub fn stage_rounded [float radius] int [
+    if [not g_window] [ g_clear = true ]
+    = paint.round_window radius
+]
+# The number that X11 has for the window, or 0.
+pub fn stage_x11 [] int [
+    if [not g_window] [ = 0 ]
+    = SDL_GetNumberProperty [SDL_GetWindowProperties g_window], 'SDL.window.x11.window', 0
+]
+# The name the desktop knows the program by, as in its .desktop file.
+pub fn stage_name [str name, str version, str id] int [ = SDL_SetAppMetadata name, version, id ]
+
+fn content_scale [] float [
+    float guess = binary32.result [SDL_GetDisplayContentScale [SDL_GetPrimaryDisplay []]]
+    if [guess lt 0.5 or guess gt 8.0] [ = 1.0 ]
+    = guess
+]
+
+fn start_video [bool light] bool [
+    if [[[SDL_InitSubSystem sdl_video] band 1] eq 0] [ = false ]
+    if [not light or SDL_GetHint screen_hint] [ = true ]
+    str driver = SDL_GetCurrentVideoDriver []
+    if [not driver] [ = true ]
+    if [not str.eq driver, 'wayland'] [ = true ]
+    if [[content_scale []] ne 1.0] [ = true ]
+    SDL_QuitSubSystem sdl_video
+    SDL_SetHint screen_hint, 'x11'
+    g_moved = true
+    if [[[SDL_InitSubSystem sdl_video] band 1] ne 0] [ = true ]
+    SDL_ResetHint screen_hint
+    g_moved = false
+    = [[SDL_InitSubSystem sdl_video] band 1] ne 0
+]
+
+# How the frames get into the window.
+fn start_frames [bool light] bool [
+    g_direct = false
+    if [light] [
+        # Else SDL would still take the graphics card to show the frames.
+        SDL_SetHint card_hint, '0'
+        if [paint.can_direct g_window] [
+            g_direct = true
+            = true
+        ]
+        if [SDL_GetWindowSurface g_window] [
+            # A screen with other colors.
+            SDL_DestroyWindowSurface g_window
+            g_renderer = SDL_CreateRenderer g_window, 'software'
+            if [g_renderer] [ = true ]
+        ]
+        SDL_ResetHint card_hint
+    ]
+    g_renderer = SDL_CreateRenderer g_window, null
+    = g_renderer ne null
+]
+
+# Width and height are the wished logical size of the contents.
+pub fn stage_open [str title, int w, int h] bool [
+    if [w le 0 or h le 0] [ = false ]
+    stage_close []
+    SDL_SetHint quit_hint, '0'
+    if [not SDL_GetHint ime_hint] [ SDL_SetHint ime_hint, 'composition' ]
+    bool light = g_light and [SDL_GetHint driver_hint] eq null
+    if [not start_video light] [ = false ]
+    g_video = true
+    float guess = content_scale []
+    int flags = sdl_window_resizable bor sdl_window_high_density
+    if [g_frameless] [ flags = flags bor sdl_window_borderless ]
+    if [g_clear] [ flags = flags bor sdl_window_transparent ]
+    g_handle = 0
+    g_window = SDL_CreateWindow title, [whole [guess mul w]], [whole [guess mul h]], flags
+    bool shows = false
+    if [g_window] [ shows = start_frames light ]
+    g_event = sys.alloc 32
+    g_peek = sys.alloc 32
+    g_a = sys.alloc 1
+    g_b = sys.alloc 1
+    g_rect = sys.alloc 4
+    g_cursors = sys.alloc cursor_count
+    if [not shows or not g_event or not g_peek or not g_a or not g_b or not g_rect or not g_cursors] [
+        stage_close []
+        = false
+    ]
+    int i = 0
+    while [i lt 4] [
+        g_rect[i] = 0
+        i = i add 1
+    ]
+    i = 0
+    while [i lt cursor_count] [
+        g_cursors[i] = null
+        i = i add 1
+    ]
+    g_vsync = false
+    if [g_renderer] [ g_vsync = [[SDL_SetRenderVSync g_renderer, 1] band 1] ne 0 ]
+    if [not paint.start g_renderer, g_window] [
+        stage_close []
+        = false
+    ]
+    refresh []
+    = true
+]
+
+pub fn stage_close [] int [
+    paint.stop []
+    if [g_cursors] [
+        int i = 0
+        while [i lt cursor_count] [
+            if [g_cursors[i]] [ SDL_DestroyCursor g_cursors[i] ]
+            i = i add 1
+        ]
+        sys.free g_cursors
+    ]
+    if [g_renderer] [ SDL_DestroyRenderer g_renderer ]
+    if [g_window] [ SDL_DestroyWindow g_window ]
+    if [g_video] [
+        SDL_ResetHint quit_hint
+        if [g_light] [ SDL_ResetHint card_hint ]
+        if [g_moved] [ SDL_ResetHint screen_hint ]
+        g_moved = false
+        SDL_QuitSubSystem sdl_video
+    ]
+    if [g_event] [ sys.free g_event ]
+    if [g_peek] [ sys.free g_peek ]
+    if [g_a] [ sys.free g_a ]
+    if [g_b] [ sys.free g_b ]
+    if [g_rect] [ sys.free g_rect ]
+    if [g_input] [ sys.free g_input ]
+    g_cursors = null
+    g_renderer = null
+    g_direct = false
+    g_window = null
+    g_video = false
+    g_event = null
+    g_peek = null
+    g_a = null
+    g_b = null
+    g_rect = null
+    g_input = null
+    g_typing = false
+    g_cursor = 0
+    g_mods = 0
+    = 0
+]
+
+pub fn stage_error [] str [ = SDL_GetError [] ]
+
+fn whole [float v] int [ = [v add 0.5] as int ]
+
+# Read the size and scale of the window again.
+fn refresh [] int [
+    if [not g_window] [ = 0 ]
+    int got = 0
+    g_pace = 8
+    if [g_direct] [
+        got = SDL_GetWindowSizeInPixels g_window, g_a, g_b
+        # As many frames as the screen shows and no more.
+        ptr int mode = SDL_GetCurrentDisplayMode [SDL_GetDisplayForWindow g_window]
+        float rate = 0.0
+        if [mode] [ rate = binary32.unpack mode[5] ]
+        g_pace = 16
+        if [rate gt 30.0 and rate lt 500.0] [ g_pace = [1000.0 div rate] as int ]
+    ] else [ got = SDL_GetRenderOutputSize g_renderer, g_a, g_b ]
+    if [[got band 1] ne 0] [
+        g_pixels_w = g_a[0]
+        g_pixels_h = g_b[0]
+    ]
+    if [[[SDL_GetWindowSize g_window, g_a, g_b] band 1] ne 0] [
+        g_window_w = g_a[0]
+        g_window_h = g_b[0]
+    ]
+    if [g_window_w lt 1] [ g_window_w = 1 ]
+    if [g_window_h lt 1] [ g_window_h = 1 ]
+    float scale = binary32.result [SDL_GetWindowDisplayScale g_window]
+    if [scale lt 0.5 or scale gt 8.0] [ scale = 1.0 ]
+    g_display_scale = scale
+    g_scale = scale mul g_zoom
+    = paint.resize g_pixels_w, g_pixels_h, g_scale
+]
+
+fn apply_minimum [] int [
+    if [not g_window or g_min_w lt 1] [ = 0 ]
+    float ratio = [g_window_w as float] div g_pixels_w mul g_scale
+    if [g_pixels_w lt 1] [ ratio = 1.0 ]
+    = SDL_SetWindowMinimumSize g_window, [whole [ratio mul g_min_w]], [whole [ratio mul g_min_h]]
+]
+
+pub fn stage_minimum [int w, int h] int [
+    if [w lt 1 or h lt 1] [ = 0 ]
+    g_min_w = w
+    g_min_h = h
+    = apply_minimum []
+]
+
+pub fn stage_title [str title] int [
+    if [not g_window or not title] [ = 0 ]
+    = SDL_SetWindowTitle g_window, title
+]
+
+pub fn stage_fullscreen [bool on] int [
+    if [not g_window] [ = 0 ]
+    int value = 0
+    if [on] [ value = 1 ]
+    = SDL_SetWindowFullscreen g_window, value
+]
+
+fn up [float v] int [
+    int n = v as int
+    if [v sub n gt 0.01] [ = n add 1 ]
+    = n
+]
+
+pub fn stage_w [] int [ = up [g_pixels_w div g_scale] ]
+pub fn stage_h [] int [ = up [g_pixels_h div g_scale] ]
+# Real pixels for one logical pixel.
+pub fn stage_scale [] float [ = g_scale ]
+
+pub fn stage_zoom [float zoom] int [
+    if [zoom lt 0.25] [ zoom = 0.25 ]
+    if [zoom gt 8.0] [ zoom = 8.0 ]
+    g_zoom = zoom
+    if [not g_window] [ = 0 ]
+    refresh []
+    = apply_minimum []
+]
+
+pub fn stage_x [] float [ = g_x ]
+pub fn stage_y [] float [ = g_y ]
+pub fn stage_button [] int [ = g_button ]
+pub fn stage_clicks [] int [ = g_clicks ]
+pub fn stage_wheel_x [] float [ = g_wheel_x ]
+pub fn stage_wheel_y [] float [ = g_wheel_y ]
+pub fn stage_code [] int [ = g_code ]
+pub fn stage_repeat [] bool [ = g_repeat ]
+pub fn stage_shift [] bool [ = [g_mods band 3] ne 0 ]
+pub fn stage_ctrl [] bool [ = [g_mods band 192] ne 0 ]
+pub fn stage_alt [] bool [ = [g_mods band 768] ne 0 ]
+pub fn stage_super [] bool [ = [g_mods band 3072] ne 0 ]
+# Borrowed until the next event.
+pub fn stage_input [] str [
+    if [g_input] [ = g_input ]
+    = ''
+]
+pub fn stage_ticks [] int [ = SDL_GetTicks [] ]
+
+fn place [int x_bits, int y_bits] int [
+    float ratio_x = [g_pixels_w as float] div g_window_w div g_scale
+    float ratio_y = [g_pixels_h as float] div g_window_h div g_scale
+    g_x = [binary32.unpack x_bits] mul ratio_x
+    g_y = [binary32.unpack y_bits] mul ratio_y
+    = 0
+]
+
+fn keep_input [str text] int [
+    if [g_input] [ sys.free g_input ]
+    g_input = null
+    if [text] [ g_input = str.slice text, 0, [str.len text] ]
+    = 0
+]
+
+# Take the next queued event when it is of this kind too, so a slow frame
+# never lags behind the hand.
+fn merge [int kind] bool [
+    if [[SDL_PeepEvents g_peek, 1, sdl_peek, 0, sdl_last_event] ne 1] [ = false ]
+    if [g_peek[0] ne kind or g_peek[4] ne g_event[4]] [ = false ]
+    = [SDL_PeepEvents g_event, 1, sdl_get, 0, sdl_last_event] eq 1
+]
+
+# Zero when the event means nothing to the application.
+fn translate [] int [
+    int kind = g_event[0]
+    if [kind eq sdl_quit] [ = stage_quit ]
+    if [kind eq sdl_system_theme_changed] [ = stage_redraw ]
+    if [kind eq sdl_render_device_reset or kind eq sdl_render_targets_reset] [
+        paint.lost []
+        = stage_redraw
+    ]
+    if [g_event[4] ne SDL_GetWindowID g_window] [ = 0 ]
+    if [kind ge sdl_window_first and kind le sdl_window_last] [
+        if [kind eq sdl_window_close_requested] [ = stage_quit ]
+        if [kind eq sdl_window_mouse_leave] [ = stage_leave ]
+        if [kind eq sdl_window_hit_test] [ = stage_dragged ]
+        if [kind eq sdl_window_focus_lost] [
+            g_mods = 0
+            = stage_blur
+        ]
+        if [kind eq sdl_window_focus_gained] [ g_mods = SDL_GetModState [] ]
+        if [kind eq sdl_window_display_changed or kind eq sdl_window_display_scale_changed] [
+            refresh []
+            apply_minimum []
+            = stage_redraw
+        ]
+        if [kind eq sdl_window_shown or kind eq sdl_window_exposed or kind eq sdl_window_resized or kind eq sdl_window_pixel_size_changed or kind eq sdl_window_maximized or kind eq sdl_window_restored or kind eq sdl_window_focus_gained] [
+            if [kind eq sdl_window_pixel_size_changed or kind eq sdl_window_resized] [ paint.renew [] ]
+            if [kind ne sdl_window_focus_gained] [ paint.again [] ]
+            refresh []
+            = stage_redraw
+        ]
+        = 0
+    ]
+    if [kind eq sdl_key_down or kind eq sdl_key_up] [
+        g_code = g_event[7]
+        g_mods = g_event[8] band 65535
+        g_repeat = [g_event[9] band 65280] ne 0
+        if [kind eq sdl_key_down] [ = stage_key ]
+        = stage_key_up
+    ]
+    if [kind eq sdl_text_input or kind eq sdl_text_editing] [
+        ptr TextEvent typed = g_event as ptr TextEvent
+        keep_input typed.text
+        if [kind eq sdl_text_input] [ = stage_text ]
+        = stage_compose
+    ]
+    if [kind eq sdl_mouse_motion] [
+        while [merge kind] [ ]
+        place g_event[7], g_event[8]
+        g_button = 0
+        g_clicks = 0
+        = stage_move
+    ]
+    if [kind eq sdl_mouse_button_down or kind eq sdl_mouse_button_up] [
+        place g_event[7], g_event[8]
+        g_button = g_event[6] band 255
+        g_clicks = [g_event[6] shr 16] band 255
+        # Some window managers catch a press and send it on, and then every press
+        # and every release comes twice.
+        int bit = 1 shl [g_button band 31]
+        bool held = [g_held band bit] ne 0
+        int now = SDL_GetTicks []
+        if [kind eq sdl_mouse_button_down] [
+            if [held and now sub g_held_at lt 50] [ = 0 ]
+            g_held = g_held bor bit
+            g_held_at = now
+            = stage_down
+        ]
+        if [not held] [ = 0 ]
+        g_held = g_held bxor bit
+        = stage_up
+    ]
+    if [kind eq sdl_mouse_wheel] [
+        g_wheel_x = 0.0
+        g_wheel_y = 0.0
+        bool more = true
+        while [more] [
+            float sign = 1.0
+            if [g_event[8] eq 1] [ sign = 0.0 sub 1.0 ]
+            g_wheel_x = g_wheel_x add [sign mul [binary32.unpack g_event[6]]]
+            g_wheel_y = g_wheel_y add [sign mul [binary32.unpack g_event[7]]]
+            place g_event[9], g_event[10]
+            more = merge kind
+        ]
+        g_button = 0
+        = stage_wheel
+    ]
+    if [kind eq sdl_drop_file] [
+        ptr DropEvent drop = g_event as ptr DropEvent
+        place drop.x, drop.y
+        keep_input drop.data
+        if [not g_input] [ = 0 ]
+        = stage_drop
+    ]
+    = 0
+]
+
+# The next event, or zero when none came within this many milliseconds. Zero
+# does not wait, a negative number waits for ever.
+pub fn stage_wait [int ms] int [
+    if [not g_window] [ = 0 ]
+    int start = SDL_GetTicks []
+    int left = ms
+    while [true] [
+        int got = 0
+        if [ms lt 0] [
+            got = SDL_WaitEvent g_event
+            if [[got band 1] eq 0] [ = stage_quit ]
+        ] else [
+            if [left gt 0] [ got = SDL_WaitEventTimeout g_event, left ]
+            else [
+                SDL_PumpEvents []
+                got = SDL_PeepEvents g_event, 1, sdl_get, 0, sdl_last_event
+            ]
+        ]
+        if [[got band 255] ne 1] [ = 0 ]
+        int kind = translate []
+        if [kind ne 0] [ = kind ]
+        if [ms gt 0] [
+            left = ms sub [[SDL_GetTicks []] sub start]
+            if [left lt 0] [ left = 0 ]
+        ]
+    ]
+    = 0
+]
+
+# Starts a frame filled with a color.
+pub fn stage_begin [int color] bool [
+    if [not g_window] [ = false ]
+    = paint.begin color
+]
+
+# Shows the frame. Waits for the display, so a loop that always draws does not
+# use more than one frame's worth of work.
+pub fn stage_end [] int [
+    if [not g_window] [ = 0 ]
+    paint.finish []
+    int ok = 1
+    if [g_renderer] [ ok = SDL_RenderPresent g_renderer ]
+    if [not g_vsync] [
+        int now = SDL_GetTicks []
+        int early = g_pace sub [now sub g_presented]
+        if [early gt 0 and early le g_pace] [ SDL_Delay early ]
+        g_presented = SDL_GetTicks []
+    ]
+    = ok band 1
+]
+
+# Saves what was drawn since stage_begin.
+pub fn stage_shot [str path] bool [
+    if [not g_window or not path] [ = false ]
+    paint.finish []
+    if [g_direct] [ = [[SDL_SaveBMP [SDL_GetWindowSurface g_window], path] band 1] ne 0 ]
+    ptr char surface = SDL_RenderReadPixels g_renderer, null
+    if [not surface] [ = false ]
+    int ok = SDL_SaveBMP surface, path
+    SDL_DestroySurface surface
+    = [ok band 1] ne 0
+]
+
+pub fn stage_cursor [int kind] int [
+    if [not g_window or kind lt 0 or kind ge cursor_count or kind eq g_cursor] [ = 0 ]
+    if [kind eq cursor_none] [
+        g_cursor = kind
+        = SDL_HideCursor []
+    ]
+    if [g_cursor eq cursor_none] [ SDL_ShowCursor [] ]
+    g_cursor = kind
+    if [not g_cursors[kind]] [
+        int system = match kind [
+            is 1 [ 11 ]
+            is 2 [ 1 ]
+            is 3 [ 7 ]
+            is 4 [ 8 ]
+            is 5 [ 5 ]
+            is 6 [ 6 ]
+            is 7 [ 9 ]
+            is 8 [ 3 ]
+            is 9 [ 9 ]
+            is 10 [ 10 ]
+            else [ 0 ]
+        ]
+        g_cursors[kind] = SDL_CreateSystemCursor system
+        if [not g_cursors[kind]] [ = 0 ]
+    ]
+    = SDL_SetCursor g_cursors[kind]
+]
+
+# Typed text arrives as stage_text and unfinished text from an input method as
+# stage_compose. The area is where the text is, so suggestions open beside it.
+pub fn stage_typing [bool on, float x, float y, float w, float h] int [
+    if [not g_window] [ = 0 ]
+    if [on ne g_typing] [
+        g_typing = on
+        if [on] [ SDL_StartTextInput g_window ]
+        else [ SDL_StopTextInput g_window ]
+    ]
+    if [not on or g_pixels_w lt 1 or g_pixels_h lt 1] [ = 0 ]
+    float ratio_x = g_scale mul g_window_w div g_pixels_w
+    float ratio_y = g_scale mul g_window_h div g_pixels_h
+    int left = whole [x mul ratio_x]
+    int top = whole [y mul ratio_y]
+    int width = whole [w mul ratio_x]
+    int height = whole [h mul ratio_y]
+    if [width lt 1] [ width = 1 ]
+    if [height lt 1] [ height = 1 ]
+    if [g_rect[0] eq left and g_rect[1] eq top and g_rect[2] eq width and g_rect[3] eq height] [ = 1 ]
+    g_rect[0] = left
+    g_rect[1] = top
+    g_rect[2] = width
+    g_rect[3] = height
+    = SDL_SetTextInputArea g_window, g_rect, 0
+]
+
+# The caller frees it.
+pub fn stage_clipboard [] str [
+    if [not g_window] [ = str.slice '', 0, 0 ]
+    str text = SDL_GetClipboardText []
+    if [not text] [ = str.slice '', 0, 0 ]
+    str copy = str.slice text, 0, [str.len text]
+    SDL_free text
+    = copy
+]
+
+pub fn stage_set_clipboard [str text] bool [
+    if [not g_window or not text] [ = false ]
+    = [[SDL_SetClipboardText text] band 1] ne 0
+]
+
+# Keep receiving the mouse when it leaves the window during a drag.
+pub fn stage_capture [bool on] int [
+    if [not g_window] [ = 0 ]
+    int value = 0
+    if [on] [ value = 1 ]
+    = SDL_CaptureMouse value
+]
+
+pub fn stage_warp [float x, float y] int [
+    if [not g_window or g_pixels_w lt 1 or g_pixels_h lt 1] [ = 0 ]
+    float to_x = x mul g_scale mul g_window_w div g_pixels_w
+    float to_y = y mul g_scale mul g_window_h div g_pixels_h
+    SDL_PumpEvents []
+    SDL_FlushEvent sdl_mouse_motion
+    SDL_WarpMouseInWindow g_window, [binary32.argument to_x], [binary32.argument to_y]
+    g_x = x
+    g_y = y
+    = 1
+]
+
+# What a press where the mouse is now does to a frameless window: 0 is nothing
+# special, 1 moves it, and 2 to 9 pull at an edge: top left, top, top right,
+# right, bottom right, bottom, bottom left, left. Say it after every move of the
+# mouse. Such a press arrives as stage_dragged and not as stage_down.
+pub fn stage_handle [int kind] int [
+    if [not g_window or kind eq g_handle or kind lt 0 or kind gt 9] [ = 0 ]
+    g_handle = kind
+    if [kind eq 0] [ = SDL_SetWindowHitTest g_window, null, 0 ]
+    # SDL asks a function of its own kind. This one of SDL looks for a property
+    # that is not there, and so returns the last thing it was given: our kind.
+    ptr char answer = SDL_LoadFunction null, 'SDL_GetPointerProperty'
+    if [not answer] [ = 0 ]
+    = SDL_SetWindowHitTest g_window, answer, kind
+]
+
+pub fn stage_minimize [] int [
+    if [not g_window] [ = 0 ]
+    = SDL_MinimizeWindow g_window
+]
+pub fn stage_maximize [bool on] int [
+    if [not g_window] [ = 0 ]
+    if [on] [ = SDL_MaximizeWindow g_window ]
+    = SDL_RestoreWindow g_window
+]
+fn flag [int bit] bool [
+    if [not g_window] [ = false ]
+    = [[SDL_GetWindowFlags g_window] band bit] ne 0
+]
+pub fn stage_maximized [] bool [ = flag sdl_window_maximized_flag ]
+pub fn stage_focused [] bool [ = flag sdl_window_focused ]
+pub fn stage_raise [] int [
+    if [not g_window] [ = 0 ]
+    = SDL_RaiseWindow g_window
+]
+
+# Does the desktop want dark windows? 1 for dark, 2 for light, 0 when it does
+# not say. A change arrives as stage_redraw.
+pub fn stage_theme [] int [
+    int theme = SDL_GetSystemTheme []
+    if [theme eq 1] [ = 2 ]
+    if [theme eq 2] [ = 1 ]
+    = 0
+]
+
+# Opens an address in the browser, or whatever the desktop has for it.
+pub fn stage_open_link [str address] bool [
+    if [not address] [ = false ]
+    = [[SDL_OpenURL address] band 1] ne 0
+]

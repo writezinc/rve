@@ -1,0 +1,86 @@
+use '../src/animation.zn' as animation
+use '../src/reactive.zn' as state
+
+extern fn puts [str message] int
+
+int failures = 0
+
+fn expect [bool ok, str message] int [
+    if [not ok] [
+        puts message
+        failures = failures add 1
+    ]
+    = 0
+]
+
+fn easing [] int [
+    expect [animation.progress 0, 100 eq 0.0], 'animation starts at zero progress'
+    expect [animation.progress 100, 100 eq 1.0], 'animation clamps at completion'
+    expect [animation.progress 4, 0 eq 1.0], 'zero duration completes immediately'
+    expect [animation.interpolate 10, 110, 50, 100, animation.linear eq 60], 'linear interpolation'
+    expect [animation.interpolate 0, 100, 50, 100, animation.ease_in eq 25], 'ease-in interpolation'
+    expect [animation.interpolate 0, 100, 50, 100, animation.ease_out eq 75], 'ease-out interpolation'
+    expect [animation.interpolate 0, 100, 50, 100, animation.ease_in_out eq 50], 'ease-in-out interpolation'
+    expect [animation.interpolate 0, 1, 50, 100, animation.linear eq 1], 'positive half ties round away from zero'
+    expect [animation.interpolate 0, [0 sub 1], 50, 100, animation.linear eq [0 sub 1]], 'negative half ties round away from zero'
+    expect [animation.interpolate [0 sub 2147483647 sub 1], 2147483647, 50, 100, animation.linear eq [0 sub 1]], 'full integer range avoids subtraction overflow'
+    = 0
+]
+
+fn timeline [] int [
+    int first = state.state_int 0
+    int second = state.state_int 0
+    int total = state.derive_add first, second
+    int initial_revision = state.version total
+
+    expect [not animation.animate_int total, 99, 100, animation.linear, 1000], 'derived values cannot be animated'
+    expect [animation.animate_int first, 100, 100, animation.linear, 1000], 'first transition starts'
+    expect [animation.animate_int second, 200, 100, animation.ease_out, 1000], 'second transition starts'
+    expect [animation.next_delay 1000 eq 16], 'scheduler returns the next frame interval'
+    expect [animation.advance 1000 eq 2], 'tracks wait until a frame is due'
+    expect [state.get_int first eq 0 and state.get_int second eq 0], 'early advance does not publish'
+    expect [animation.advance 1050 eq 2], 'midpoint frame keeps both tracks active'
+    expect [state.get_int first eq 50 and state.get_int second eq 150], 'curves publish interpolated values'
+    expect [state.get_int total eq 200 and state.version total eq initial_revision add 1], 'animated writes flush dependents once'
+    expect [animation.next_delay 1050 eq 16], 'scheduler spaces frames after publication'
+    expect [animation.advance 1100 eq 0], 'completed tracks are removed'
+    expect [state.get_int first eq 100 and state.get_int second eq 200], 'completion publishes exact targets'
+    expect [state.get_int total eq 300 and animation.next_delay 1100 eq [0 sub 1]], 'idle scheduler blocks without polling'
+
+    expect [animation.animate_int first, 200, 100, animation.linear, 1200], 'transition starts before replacement'
+    expect [animation.advance 1250 eq 1 and state.get_int first eq 150], 'transition advances before replacement'
+    expect [animation.animate_int first, [0 sub 50], 100, animation.linear, 1250], 'active transition is replaced'
+    expect [animation.advance 1300 eq 1 and state.get_int first eq 50], 'replacement begins at the published value'
+    expect [animation.cancel first], 'active transition cancels'
+    expect [not animation.cancel first and animation.next_delay 1300 eq [0 sub 1]], 'cancel clears scheduler work'
+
+    expect [animation.animate_int first, 200, 100, animation.linear, 1300], 'first transition restarts'
+    expect [animation.animate_int second, 300, 100, animation.linear, 1300], 'second transition restarts'
+    expect [animation.cancel_all [] eq 2], 'cancel all reports stopped transitions'
+    expect [animation.next_delay 1316 eq [0 sub 1] and state.get_int first eq 50 and state.get_int second eq 200], 'cancel all preserves published values and stops scheduling'
+    expect [animation.cancel_all [] eq 0], 'cancel all is safe while idle'
+
+    expect [animation.animate_int first, 300, 100, animation.linear, 1400], 'reduced-motion transition starts'
+    expect [animation.set_reduced_motion true eq 1], 'reduced motion completes active tracks'
+    expect [state.get_int first eq 300 and animation.next_delay 1400 eq [0 sub 1]], 'reduced motion publishes target immediately'
+    expect [animation.animate_int first, 400, 100, animation.linear, 1400], 'future reduced-motion transitions are accepted'
+    expect [state.get_int first eq 400], 'future reduced-motion transition completes immediately'
+    animation.set_reduced_motion false
+
+    int rollover = state.state_int 0
+    expect [animation.animate_int rollover, 100, 100, animation.linear, 2147483640], 'transition starts near signed clock rollover'
+    expect [animation.advance [0 sub 2147483640] eq 1], 'elapsed clock arithmetic crosses signed rollover'
+    expect [state.get_int rollover eq 16], 'rollover frame publishes the expected progress'
+    animation.cancel rollover
+    state.reset []
+    animation.reset []
+    = 0
+]
+
+fn main [] int [
+    easing []
+    timeline []
+    if [failures ne 0] [ = 1 ]
+    puts 'RVE animation smoke passed'
+    = 0
+]

@@ -1,0 +1,84 @@
+use '../src/view.zn' as view
+use '../src/reactive.zn' as state
+use '../src/layout.zn' as layout
+
+fn main [] int [
+    if [not view.init_view []] [ = 1 ]
+    int first = state.state_int 100000
+    if [view.virtual_scroll 160, first, 9992, 40 eq 0] [ = 2 ]
+    if [state.get_int first ne 9992] [ = 12 ]
+    state.set_int first, 0
+    int viewport = view.parent_element [view.text 'Item']
+    view.end []
+    if [view.virtual_scroll 160, first, 3, 40 ne 0] [ = 24 ]
+    int number = view.number first
+    int increment = state.state_int 1
+    int derived = state.derive_add first, increment
+    int derived_number = view.number derived
+    view.layout_view 480, 400
+    layout.Rect bounds = view.bounds viewport
+    if [not view.scroll_at [bounds.x add 1], [bounds.y add 1], 80] [ = 3 ]
+    if [state.get_int first ne 2] [ = 4 ]
+    view.update_bindings []
+    view.layout_view 480, 400
+    view.pointer_down [bounds.x add 1], [bounds.y add 1]
+    if [not view.scroll_focused true] [ = 5 ]
+    if [state.get_int first ne 6] [ = 6 ]
+    if [not view.scroll_by viewport, 2147483647] [ = 7 ]
+    if [state.get_int first ne 9992] [ = 8 ]
+    if [view.scroll_by viewport, 40] [ = 9 ]
+    if [not view.scroll_by viewport, [0 sub 2147483647]] [ = 10 ]
+    if [state.get_int first ne 0] [ = 11 ]
+    state.set_int first, 500
+    if [not view.set_virtual_scroll_max viewport, 10] [ = 13 ]
+    if [state.get_int first ne 10] [ = 14 ]
+    if [view.set_virtual_scroll_max viewport, [0 sub 1]] [ = 15 ]
+    if [view.set_virtual_scroll_max viewport, 2147483647] [ = 16 ]
+    if [state.get_int first ne 10] [ = 17 ]
+    if [not view.set_virtual_scroll_max viewport, 100] [ = 18 ]
+    if [view.set_virtual_scroll_count viewport, [0 sub 1], 4] [ = 49 ]
+    if [view.set_virtual_scroll_count viewport, 10, 0] [ = 50 ]
+    if [view.virtual_scroll_max viewport ne 100] [ = 51 ]
+    if [not view.set_virtual_scroll_count viewport, 104, 4] [ = 52 ]
+    if [view.virtual_scroll_max viewport ne 100 or view.virtual_scroll_row viewport ne 10] [ = 33 ]
+    if [not view.set_virtual_scroll_row viewport, 200 or state.get_int first ne 100] [ = 34 ]
+    if [view.set_virtual_scroll_row viewport, 200] [ = 35 ]
+    if [not view.set_virtual_scroll_row viewport, [0 sub 5] or view.virtual_scroll_row viewport ne 0] [ = 36 ]
+    if [not view.set_virtual_scroll_row viewport, 10] [ = 37 ]
+    if [view.scroll_max viewport ne 4000] [ = 41 ]
+    if [not view.scroll_to viewport, 479 or state.get_int first ne 11] [ = 42 ]
+    if [view.scroll_to viewport, 479] [ = 43 ]
+    if [not view.scroll_virtual_rows viewport, 2147483647 or state.get_int first ne 100] [ = 44 ]
+    if [not view.scroll_virtual_rows viewport, [0 sub 2147483647 sub 1] or state.get_int first ne 0] [ = 45 ]
+    if [not view.set_virtual_scroll_row viewport, 10] [ = 46 ]
+    if [not view.scroll_by viewport, 40 or state.get_int first ne 11] [ = 19 ]
+    state.set_int first, 500
+    view.update_bindings []
+    if [state.get_int first ne 100] [ = 20 ]
+    if [not str.eq [view.label number], '100'] [ = 25 ]
+    if [not str.eq [view.label derived_number], '101'] [ = 26 ]
+    state.set_int first, [0 sub 1]
+    view.update_bindings []
+    if [state.get_int first ne 0] [ = 21 ]
+    if [not view.set_virtual_scroll_max viewport, 0] [ = 22 ]
+    if [view.scroll_by viewport, 40] [ = 23 ]
+    if [not view.set_virtual_scroll_max viewport, 100] [ = 27 ]
+    view.layout_view 480, 400
+    state.reset []
+    int replacement = state.state_int 7
+    if [view.scroll_by viewport, 40] [ = 28 ]
+    if [state.get_int replacement ne 7] [ = 29 ]
+    if [view.set_virtual_scroll_max viewport, 10] [ = 30 ]
+    if [view.virtual_scroll_row viewport ne [0 sub 1] or view.virtual_scroll_max viewport ne [0 sub 1]] [ = 38 ]
+    if [view.set_virtual_scroll_row viewport, 4] [ = 39 ]
+    if [view.scroll_to viewport, 20 or view.scroll_max viewport ne [0 sub 1]] [ = 47 ]
+    if [view.scroll_virtual_rows viewport, 1] [ = 48 ]
+    if [view.virtual_scroll_row number ne [0 sub 1]] [ = 40 ]
+    view.layout_view 480, 400
+    layout.Rect invalid_bounds = view.bounds viewport
+    if [view.scroll_content_height viewport ne invalid_bounds.h] [ = 31 ]
+    if [view.can_focus viewport] [ = 32 ]
+    view.reset_view []
+    state.reset []
+    = 0
+]

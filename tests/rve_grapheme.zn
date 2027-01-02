@@ -1,0 +1,50 @@
+use '../src/editor.zn' as editor
+use '../src/reactive.zn' as state
+
+extern fn puts [str s] int
+fn assert [bool ok, str message] int [
+    if [not ok] [
+        puts message
+        = 1
+    ]
+    = 0
+]
+
+fn main [] int [
+    int failures = 0
+    int id = state.state_text 'á👩‍👩‍👧‍👦🇲🇳b'
+    editor.attach id
+    editor.move true, false, false
+    failures = failures add assert [editor.caret_offset [] eq 36], 'move before ascii'
+    editor.move true, false, false
+    failures = failures add assert [editor.caret_offset [] eq 28], 'flag is one cluster'
+    editor.move true, false, true
+    failures = failures add assert [editor.caret_offset [] eq 3], 'family is one cluster'
+    failures = failures add assert [editor.anchor_offset [] eq 28], 'selection anchor'
+    editor.erase true
+    failures = failures add assert [str.eq [state.get_text id], 'á🇲🇳b'], 'selection removal'
+    editor.move true, false, false
+    failures = failures add assert [editor.caret_offset [] eq 0], 'combining sequence one cluster'
+    editor.move false, false, false
+    failures = failures add assert [editor.caret_offset [] eq 3], 'combining forward'
+    editor.erase true
+    failures = failures add assert [str.eq [state.get_text id], '🇲🇳b'], 'backspace whole cluster'
+    failures = failures add assert [not editor.set_selection 1, 0], 'reject continuation offset'
+    failures = failures add assert [not editor.set_selection 0, 100], 'reject out-of-range caret'
+    failures = failures add assert [editor.set_selection 8, 0], 'valid reversed selection'
+    failures = failures add assert [editor.anchor_offset [] eq 8 and editor.caret_offset [] eq 0], 'direction preserved'
+    editor.preedit '漢字', 1, 1
+    editor.Range range = editor.composition_range []
+    failures = failures add assert [range.start eq 3 and range.end eq 6], 'IME offsets remain code points'
+    editor.commit 'ө'
+    failures = failures add assert [str.eq [state.get_text id], 'өb'], 'IME commits selection'
+    state.set_text id, '👍🏽x'
+    editor.move true, true, false
+    failures = failures add assert [editor.erase false], 'forward delete accepts a cluster'
+    failures = failures add assert [str.eq [state.get_text id], 'x'], 'delete removes emoji and skin modifier'
+    editor.attach 0
+    state.reset []
+    if [failures ne 0] [ = 1 ]
+    puts 'RVE grapheme smoke passed'
+    = 0
+]

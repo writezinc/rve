@@ -1,0 +1,80 @@
+# A bounded, app-owned history. Strings returned by at are borrowed until push
+# or close; pushing stages both copies before changing the existing history.
+pub struct History [
+    ptr str expressions
+    ptr str results
+    int count
+]
+
+pub fn create [] ptr History [
+    ptr History history = sys.alloc 1
+    ptr str expressions = sys.alloc 5
+    ptr str results = sys.alloc 5
+    if [not history or not expressions or not results] [
+        if [history] [ sys.free history ]
+        if [expressions] [ sys.free expressions ]
+        if [results] [ sys.free results ]
+        = null
+    ]
+    int i = 0
+    while [i lt 5] [ expressions[i] = null
+        results[i] = null
+        i = i add 1 ]
+    history[0] = History [expressions, results, 0]
+    = history
+]
+
+pub fn close [ptr History history] int [
+    if [not history] [ = 0 ]
+    int i = 0
+    while [i lt history[0].count] [
+        sys.free history[0].expressions[i]
+        sys.free history[0].results[i]
+        i = i add 1
+    ]
+    sys.free history[0].expressions
+    sys.free history[0].results
+    sys.free history
+    = 0
+]
+
+pub fn count [ptr History history] int [
+    if [not history] [ = 0 ]
+    = history[0].count
+]
+
+pub fn expression [ptr History history, int index] str [
+    if [not history] [ = '' ]
+    if [index lt 0 or index ge history[0].count] [ = '' ]
+    = history[0].expressions[index]
+]
+
+pub fn result [ptr History history, int index] str [
+    if [not history] [ = '' ]
+    if [index lt 0 or index ge history[0].count] [ = '' ]
+    = history[0].results[index]
+]
+
+pub fn push [ptr History history, str expression, str result] bool [
+    if [not history or not expression or not result] [ = false ]
+    str exp_copy = str.slice expression, 0, [str.len expression]
+    if [not exp_copy] [ = false ]
+    str result_copy = str.slice result, 0, [str.len result]
+    if [not result_copy] [ sys.free exp_copy
+        = false ]
+    int count = history[0].count
+    if [count eq 5] [
+        sys.free history[0].expressions[4]
+        sys.free history[0].results[4]
+    ] else [ count = count add 1 ]
+    int i = count sub 1
+    while [i gt 0] [
+        history[0].expressions[i] = history[0].expressions[i sub 1]
+        history[0].results[i] = history[0].results[i sub 1]
+        i = i sub 1
+    ]
+    history[0].expressions[0] = exp_copy
+    history[0].results[0] = result_copy
+    history[0].count = count
+    = true
+]

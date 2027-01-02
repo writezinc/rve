@@ -1,0 +1,2 @@
+# GitHub Linguist does not yet recognize Zinc. Avoid identifying Zinc as Rust.
+*.zn linguist-language=Text

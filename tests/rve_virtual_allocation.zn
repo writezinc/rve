@@ -1,0 +1,37 @@
+use '../src/virtual.zn' as virtual
+use '../src/reactive.zn' as state
+
+extern fn fault_arm [int nth] int
+extern fn fault_triggered [] int
+
+fn main [] int [
+    ptr int bindings = sys.alloc 3
+    ptr str values = sys.alloc 3
+    if [not bindings or not values] [ = 1 ]
+    bindings[0] = state.state_text 'old one'
+    bindings[1] = state.state_text 'old two'
+    bindings[2] = state.state_text 'old three'
+    values[0] = 'new one'
+    values[1] = 'new two'
+    values[2] = 'new three'
+    int nth = 1
+    while [nth le 5] [
+        int a = state.version bindings[0]
+        int b = state.version bindings[1]
+        int c = state.version bindings[2]
+        fault_arm nth
+        bool updated = virtual.update_virtual_text bindings, 3, values, 3
+        if [updated or fault_triggered [] ne 1] [ = 2 ]
+        if [not str.eq [state.get_text bindings[0]], 'old one'] [ = 3 ]
+        if [not str.eq [state.get_text bindings[1]], 'old two'] [ = 4 ]
+        if [not str.eq [state.get_text bindings[2]], 'old three'] [ = 5 ]
+        if [state.version bindings[0] ne a or state.version bindings[1] ne b or state.version bindings[2] ne c] [ = 6 ]
+        nth = nth add 1
+    ]
+    if [not virtual.update_virtual_text bindings, 3, values, 3] [ = 7 ]
+    if [not str.eq [state.get_text bindings[2]], 'new three'] [ = 8 ]
+    state.reset []
+    sys.free bindings
+    sys.free values
+    = 0
+]

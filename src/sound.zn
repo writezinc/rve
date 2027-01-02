@@ -1,0 +1,111 @@
+# Stereo sound output. One frame is one int: the left sample in the low 16
+# bits, the right sample in the high 16 bits.
+link 'SDL3'
+
+extern fn SDL_InitSubSystem [int flags] int
+extern fn SDL_QuitSubSystem [int flags] int
+extern fn SDL_GetTicks [] long
+extern fn SDL_OpenAudioDeviceStream [int device, ptr int spec, ptr char callback, ptr char data] ptr char
+extern fn SDL_GetAudioStreamDevice [ptr char stream] int
+extern fn SDL_GetAudioDeviceFormat [int device, ptr int spec, ptr int frames] int
+extern fn SDL_DestroyAudioStream [ptr char stream] int
+extern fn SDL_PutAudioStreamData [ptr char stream, ptr int data, int bytes] int
+extern fn SDL_GetAudioStreamQueued [ptr char stream] int
+extern fn SDL_ClearAudioStream [ptr char stream] int
+extern fn SDL_PauseAudioStreamDevice [ptr char stream] int
+extern fn SDL_ResumeAudioStreamDevice [ptr char stream] int
+
+int sdl_audio = 16
+int s16_little_endian = 32784
+
+ptr char stream = null
+int rate = 0
+int chunk = 0
+bool paused = false
+int last_queued = 0
+int last_change = 0
+
+# Starts playing whatever is put. False when there is no sound device.
+pub fn sound_open [int frames_per_second] bool [
+    sound_close []
+    if [frames_per_second lt 1] [ = false ]
+    if [[[SDL_InitSubSystem sdl_audio] band 1] eq 0] [ = false ]
+    ptr int spec = sys.alloc 4
+    if [not spec] [
+        SDL_QuitSubSystem sdl_audio
+        = false
+    ]
+    spec[0] = s16_little_endian
+    spec[1] = 2
+    spec[2] = frames_per_second
+    # The default playback device.
+    stream = SDL_OpenAudioDeviceStream [0 sub 1], spec, null, null
+    if [not stream] [
+        sys.free spec
+        SDL_QuitSubSystem sdl_audio
+        = false
+    ]
+    rate = frames_per_second
+    chunk = 0
+    ptr int frames = sys.alloc 1
+    if [frames] [
+        frames[0] = 0
+        if [[[SDL_GetAudioDeviceFormat [SDL_GetAudioStreamDevice stream], spec, frames] band 1] ne 0 and spec[2] gt 0] [
+            chunk = [[frames[0] as float] mul rate div spec[2]] as int
+        ]
+        sys.free frames
+    ]
+    sys.free spec
+    paused = false
+    last_queued = 0
+    last_change = SDL_GetTicks []
+    SDL_ResumeAudioStreamDevice stream
+    = true
+]
+
+pub fn sound_close [] int [
+    if [stream] [
+        SDL_DestroyAudioStream stream
+        SDL_QuitSubSystem sdl_audio
+    ]
+    stream = null
+    rate = 0
+    = 0
+]
+
+# The frames are copied.
+pub fn sound_put [ptr int frames, int count] bool [
+    if [not stream or not frames or count le 0 or count gt 16777216] [ = false ]
+    = [[SDL_PutAudioStreamData stream, frames, [count mul 4]] band 1] ne 0
+]
+
+# Frames that were put and not heard yet. The device takes them in chunks, so
+# the time since the last chunk is counted off to keep pictures in step.
+pub fn sound_queued [] int [
+    if [not stream] [ = 0 ]
+    int queued = [SDL_GetAudioStreamQueued stream] div 4
+    if [queued lt 0] [ = 0 ]
+    int now = SDL_GetTicks []
+    if [queued ne last_queued] [
+        if [queued lt last_queued] [ last_change = now ]
+        last_queued = queued
+    ]
+    if [paused] [ = queued ]
+    int left = chunk sub [[[now sub last_change] as float] mul rate div 1000.0] as int
+    if [left lt 0] [ left = 0 ]
+    = queued add left
+]
+
+pub fn sound_clear [] int [
+    if [stream] [ SDL_ClearAudioStream stream ]
+    last_queued = 0
+    = 0
+]
+
+pub fn sound_pause [bool on] int [
+    if [not stream or on eq paused] [ = 0 ]
+    if [on] [ SDL_PauseAudioStreamDevice stream ]
+    else [ SDL_ResumeAudioStreamDevice stream ]
+    paused = on
+    = 1
+]

@@ -1,0 +1,63 @@
+name: CI
+
+on:
+  push:
+    branches: [main, 'ci-*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    # Debian 13 is the oldest Debian or Ubuntu base here with SDL 3.2.
+    container: debian:trixie
+    timeout-minutes: 45
+    steps:
+      - name: Install build tools and libraries
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates curl git make clang pkg-config python3 \
+            libsdl3-dev libpango1.0-dev libcairo2-dev libfontconfig-dev libvulkan-dev mesa-vulkan-drivers fonts-dejavu-core
+      - uses: actions/checkout@v4
+      - name: Build Zinc
+        run: |
+          git clone --depth 1 https://github.com/writezinc/Zinc zinc
+          make -C zinc compiler
+      - name: Test
+        run: |
+          for test in tests/*.sh; do
+            echo "== $test"
+            SDL_VIDEODRIVER=dummy sh "$test"
+          done
+          export SDL_VIDEODRIVER=dummy SDL_RENDER_DRIVER=software
+          mkdir -p build
+          for name in repaint inspection_format virtual virtual_scroll scroll_index scroll_drag wheel layout; do
+            echo "== rve_$name"
+            zinc/bin/zinc "tests/rve_$name.zn" -o "build/$name"
+            "build/$name" "build/$name.snapshot"
+          done
+          python3 frontend/test_frontend.py
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        id: msys
+        with:
+          msystem: CLANG64
+          update: true
+          pacboy: clang:p lld:p llvm-tools:p sdl3:p pango:p cairo:p fontconfig:p glib2:p
+      - name: Install Zinc
+        run: |
+          Add-Content $env:GITHUB_PATH '${{ steps.msys.outputs.msys2-location }}\clang64\bin'
+          irm https://raw.githubusercontent.com/writezinc/Zinc/main/install.ps1 | iex
+          Add-Content $env:GITHUB_PATH "$env:LOCALAPPDATA\Zinc\toolchain\bin"
+      - name: Test
+        run: ./tests/windows.ps1

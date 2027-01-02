@@ -1,0 +1,122 @@
+use './inspection_data.zn' as data
+use './view.zn' as view
+
+extern fn mkstemp [str path] int
+extern fn fdopen [int descriptor, str mode] ptr char
+extern fn fputs [str text, ptr char file] int
+extern fn fclose [ptr char file] int
+extern fn close [int descriptor] int
+link 'SDL3'
+# Replaces the destination on Windows too, where the C rename does not.
+extern fn SDL_RenamePath [str source, str destination] int
+extern fn unlink [str path] int
+
+struct Writer [
+    ptr char file
+    int remaining
+    bool failed
+]
+
+fn write_snapshot_text [ptr Writer writer, str text] int [
+    if [writer[0].failed] [ = 0 ]
+    int length = str.len text
+    if [length gt writer[0].remaining or fputs text, writer[0].file lt 0] [
+        writer[0].failed = true
+        = 0
+    ]
+    writer[0].remaining = writer[0].remaining sub length
+    = 0
+]
+
+fn write_snapshot_int [ptr Writer writer, int value, str delimiter] int [
+    if [writer[0].failed] [ = 0 ]
+    str text = int.str value
+    if [not text] [
+        writer[0].failed = true
+        = 0
+    ]
+    write_snapshot_text writer, text
+    sys.free text
+    = write_snapshot_text writer, delimiter
+]
+
+fn write_snapshot_field [ptr Writer writer, str value, str delimiter] int [
+    if [not value] [ value = '' ]
+    write_snapshot_int writer, [str.len value], ':'
+    write_snapshot_text writer, value
+    = write_snapshot_text writer, delimiter
+]
+
+fn write_snapshot_record [ptr Writer writer, data.Record record] int [
+    int flags = record.focused as int
+    if [record.hovered] [ flags = flags bor 2 ]
+    if [record.pressed] [ flags = flags bor 4 ]
+    if [record.focusable] [ flags = flags bor 8 ]
+    if [record.has_int_value] [ flags = flags bor 16 ]
+    write_snapshot_int writer, record.id, '\t'
+    write_snapshot_int writer, record.parent, '\t'
+    write_snapshot_int writer, record.kind, '\t'
+    write_snapshot_int writer, record.area.x, '\t'
+    write_snapshot_int writer, record.area.y, '\t'
+    write_snapshot_int writer, record.area.w, '\t'
+    write_snapshot_int writer, record.area.h, '\t'
+    write_snapshot_int writer, flags, '\t'
+    write_snapshot_int writer, record.binding, '\t'
+    write_snapshot_int writer, record.revision, '\t'
+    write_snapshot_int writer, record.left_dependency, '\t'
+    write_snapshot_int writer, record.right_dependency, '\t'
+    write_snapshot_int writer, record.int_value, '\t'
+    write_snapshot_field writer, record.role, '\t'
+    write_snapshot_field writer, record.name, '\t'
+    str value = record.value
+    if [record.kind eq view.kind_input] [ value = '' ]
+    write_snapshot_field writer, value, '\t'
+    = write_snapshot_field writer, record.source, '\n'
+]
+
+fn write_snapshot_records [ptr char file] bool [
+    ptr Writer writer = sys.alloc 1
+    if [not writer] [ = false ]
+    writer[0] = Writer [file, 16777216, false]
+    write_snapshot_text writer, 'RVE-INSPECTION\t2\n'
+    write_snapshot_int writer, [view.pending_repaint_reasons []], '\t'
+    write_snapshot_int writer, [view.last_frame_reasons []], '\n'
+    int id = data.first_record []
+    while [id ne 0 and not writer[0].failed] [
+        write_snapshot_record writer, [data.record id]
+        id = data.next_record id
+    ]
+    bool success = not writer[0].failed
+    sys.free writer
+    = success
+]
+
+# Beside the destination, so that putting it in place cannot cross drives.
+fn inspection_temporary_path [str path] str [
+    = str.concat path, '.XXXXXX'
+]
+
+# Write a versioned snapshot. A complete file replaces the destination only
+# after all records have been written successfully.
+pub fn export_inspection [str path] bool [
+    if [str.len path eq 0] [ = false ]
+    str temporary = inspection_temporary_path path
+    if [not temporary] [ = false ]
+    int descriptor = mkstemp temporary
+    if [descriptor lt 0] [
+        sys.free temporary
+        = false
+    ]
+    ptr char file = fdopen descriptor, 'wb'
+    bool success = false
+    if [file] [
+        success = write_snapshot_records file
+        if [fclose file ne 0] [ success = false ]
+        if [success] [ success = [SDL_RenamePath temporary, path] band 255 ne 0 ]
+    ] else [
+        close descriptor
+    ]
+    if [not success] [ unlink temporary ]
+    sys.free temporary
+    = success
+]

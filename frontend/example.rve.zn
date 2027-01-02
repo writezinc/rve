@@ -1,0 +1,33 @@
+use 'rve' as ui
+
+fn main [] int [
+    if [not ui.window 'RVE order', 420, 420] [ = 1 ]
+    state int price = 1500
+    state int quantity = 1
+    state str customer = ''
+    derive int total = price mul quantity
+
+    ui.heading 'Order'
+    ui.caption 'Customer'
+    ui.input customer, 'Enter a name'
+    ui.caption 'Quantity'
+    ui.slider quantity, 1, 10
+    ui.caption 'Total in MNT'
+    ui.number total
+    int reset_button = ui.button 'Reset order'
+
+    if [not ui.show []] [
+        ui.close []
+        = 2
+    ]
+    int action = ui.next_action []
+    while [action ne 0] [
+        if [action eq reset_button] [
+            set quantity = 1
+            set customer = ''
+        ]
+        action = ui.next_action []
+    ]
+    ui.close []
+    = 0
+]

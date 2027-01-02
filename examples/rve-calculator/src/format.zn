@@ -1,0 +1,106 @@
+# Render a finite calculator result with up to 15 significant decimal digits.
+# Returned text is owned by the caller. The calculator bounds its own results.
+pub fn number [float value] str [
+    if [value eq 0.0] [ = str.slice '0', 0, 1 ]
+    bool negative = value lt 0.0
+    if [negative] [ value = 0.0 sub value ]
+    int exponent = 0
+    while [value ge 10.0] [ value = value div 10.0
+        exponent = exponent add 1 ]
+    while [value lt 1.0] [ value = value mul 10.0
+        exponent = exponent sub 1 ]
+    ptr int digits = sys.alloc 15
+    bytes out = bytes.alloc 96
+    if [not digits or not out] [
+        if [digits] [ sys.free digits ]
+        if [out] [ bytes.free out ]
+        = null
+    ]
+    int i = 0
+    while [i lt 15] [
+        int digit = value as int
+        if [digit gt 9] [ digit = 9 ]
+        if [digit lt 0] [ digit = 0 ]
+        digits[i] = digit
+        value = [value sub [digit as float]] mul 10.0
+        i = i add 1
+    ]
+    if [value ge 5.0] [
+        i = 14
+        while [i ge 0] [
+            if [digits[i] ne 9] [ break ]
+            digits[i] = 0
+            i = i sub 1 ]
+        if [i lt 0] [ digits[0] = 1
+            exponent = exponent add 1 ]
+        else [ digits[i] = digits[i] add 1 ]
+    ]
+    int count = 15
+    while [count gt 1 and digits[count sub 1] eq 0] [ count = count sub 1 ]
+    int pos = 0
+    if [negative] [ bytes.set out, pos, 45
+        pos = pos add 1 ]
+    if [exponent lt [0 sub 4] or exponent ge 15] [
+        bytes.set out, pos, [digits[0] add 48]
+        pos = pos add 1
+        if [count gt 1] [
+            bytes.set out, pos, 46
+            pos = pos add 1
+            i = 1
+            while [i lt count] [ bytes.set out, pos, [digits[i] add 48]
+                pos = pos add 1
+                i = i add 1 ]
+        ]
+        bytes.set out, pos, 101
+        pos = pos add 1
+        if [exponent ge 0] [ bytes.set out, pos, 43
+            pos = pos add 1 ]
+        str power = int.str exponent
+        if [not power] [ sys.free digits
+            bytes.free out
+            = null ]
+        i = 0
+        while [i lt str.len power] [ bytes.set out, pos, [str.at power, i]
+            pos = pos add 1
+            i = i add 1 ]
+        sys.free power
+    ] else [
+        if [exponent lt 0] [
+            bytes.set out, pos, 48
+            pos = pos add 1
+            bytes.set out, pos, 46
+            pos = pos add 1
+            i = 0 sub 1
+            while [i gt exponent] [ bytes.set out, pos, 48
+                pos = pos add 1
+                i = i sub 1 ]
+            i = 0
+            while [i lt count] [ bytes.set out, pos, [digits[i] add 48]
+                pos = pos add 1
+                i = i add 1 ]
+        ] else [
+            i = 0
+            while [i le exponent] [
+                int digit = 0
+                if [i lt count] [ digit = digits[i] ]
+                bytes.set out, pos, [digit add 48]
+                pos = pos add 1
+                i = i add 1
+            ]
+            if [i lt count] [
+                bytes.set out, pos, 46
+                pos = pos add 1
+                while [i lt count] [ bytes.set out, pos, [digits[i] add 48]
+                    pos = pos add 1
+                    i = i add 1 ]
+            ]
+        ]
+    ]
+    bytes compact = bytes.slice out, 0, pos
+    str result = null
+    if [compact] [ result = bytes.to_str compact
+        bytes.free compact ]
+    bytes.free out
+    sys.free digits
+    = result
+]

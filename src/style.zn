@@ -1,0 +1,60 @@
+# Colors are packed 0xRRGGBB. Spacing and radii use drawable pixels.
+pub struct Theme [
+    pub int background
+    pub int surface
+    pub int foreground
+    pub int muted
+    pub int accent
+    pub int accent_text
+    pub int border
+    pub int spacing
+    pub int radius
+]
+
+pub struct Style [
+    pub int background
+    pub int foreground
+    pub int border
+    pub int radius
+    pub int padding
+]
+
+fn channel [int value] int [
+    if [value lt 0] [ = 0 ]
+    if [value gt 255] [ = 255 ]
+    = value
+]
+
+pub fn rgb [int red, int green, int blue] int [
+    = [[channel red] shl 16] bor [[channel green] shl 8] bor [channel blue]
+]
+
+pub fn dark [] Theme [
+    int background = rgb 19, 19, 24
+    int surface = rgb 32, 32, 41
+    int foreground = rgb 245, 243, 250
+    int muted = rgb 171, 167, 186
+    int accent = rgb 139, 92, 246
+    int accent_text = rgb 19, 13, 33
+    int border = rgb 69, 65, 86
+    = Theme [background, surface, foreground, muted, accent, accent_text, border, 12, 8]
+]
+
+pub fn light [] Theme [
+    int background = rgb 248, 247, 252
+    int surface = rgb 255, 255, 255
+    int foreground = rgb 33, 29, 44
+    int muted = rgb 97, 90, 115
+    int accent = rgb 109, 40, 217
+    int accent_text = rgb 255, 255, 255
+    int border = rgb 212, 208, 225
+    = Theme [background, surface, foreground, muted, accent, accent_text, border, 12, 8]
+]
+
+pub fn primary [Theme theme] Style [
+    = Style [theme.accent, theme.accent_text, theme.accent, theme.radius, theme.spacing]
+]
+
+pub fn secondary [Theme theme] Style [
+    = Style [theme.surface, theme.foreground, theme.border, theme.radius, theme.spacing]
+]

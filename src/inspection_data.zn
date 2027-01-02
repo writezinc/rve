@@ -1,0 +1,101 @@
+use './layout.zn' as layout
+use './reactive.zn' as state
+use './view.zn' as view
+
+# Live data by value. Strings borrow storage until the corresponding text,
+# semantic name, or source changes, or the retained view is reset.
+pub struct Record [
+    pub int id
+    pub int parent
+    pub layout.Rect area
+    pub int kind
+    pub str role
+    pub str name
+    pub int binding
+    pub int revision
+    pub int left_dependency
+    pub int right_dependency
+    pub str source
+    pub bool focused
+    pub bool hovered
+    pub bool pressed
+    pub bool focusable
+    pub bool has_int_value
+    pub int int_value
+    pub str value
+]
+
+fn inspection_role_name [int kind] str [
+    if [kind eq view.kind_column] [ = 'column' ]
+    if [kind eq view.kind_row] [ = 'row' ]
+    if [kind eq view.kind_grid] [ = 'grid' ]
+    if [kind eq view.kind_cell] [ = 'cell' ]
+    if [kind eq view.kind_panel] [ = 'panel' ]
+    if [kind eq view.kind_heading] [ = 'heading' ]
+    if [kind eq view.kind_text] [ = 'text' ]
+    if [kind eq view.kind_caption] [ = 'caption' ]
+    if [kind eq view.kind_button] [ = 'button' ]
+    if [kind eq view.kind_input] [ = 'text input' ]
+    if [kind eq view.kind_slider] [ = 'slider' ]
+    if [kind eq view.kind_scroll] [ = 'scroll' ]
+    if [kind eq view.kind_checkbox] [ = 'checkbox' ]
+    if [kind eq view.kind_switch] [ = 'switch' ]
+    if [kind eq view.kind_tab] [ = 'tab' ]
+    if [kind eq view.kind_tab_page] [ = 'tab page' ]
+    if [kind eq view.kind_number] [ = 'number' ]
+    = 'element'
+]
+
+# Traverse in retained insertion order. The anonymous layout root is hidden.
+pub fn first_record [] int [ = view.first_element [] ]
+
+pub fn next_record [int id] int [
+    int first = view.first_element []
+    if [first eq 0 or id lt first] [ = 0 ]
+    = view.next_element id
+]
+
+# Top-level records have parent zero. An invalid or stale handle returns a
+# record with id zero. Bounds reflect the most recent layout pass.
+pub fn record [int id] Record [
+    Record result = Record [0, 0, [layout.rect 0, 0, 0, 0], 0, '', '', 0, 0, 0, 0, '', false, false, false, false, false, 0, '']
+    int first = view.first_element []
+    if [first eq 0 or id lt first] [ = result ]
+    int kind = view.element_kind id
+    if [kind eq 0] [ = result ]
+
+    result.id = id
+    result.parent = view.parent_element id
+    result.area = view.bounds id
+    result.kind = kind
+    result.role = inspection_role_name kind
+    result.name = view.semantic_label id
+    result.source = view.source_location id
+    result.focused = id eq view.focused []
+    result.hovered = id eq view.hovering []
+    result.pressed = id eq view.pressing []
+    result.focusable = view.can_focus id
+
+    if [kind eq view.kind_input or kind eq view.kind_text] [
+        result.value = view.content id
+    ]
+    if [kind eq view.kind_text and str.len result.name eq 0] [
+        result.name = result.value
+    ]
+    if [kind eq view.kind_number] [
+        ptr char semantic_name = result.name as ptr char
+        ptr char displayed_number = [view.label id] as ptr char
+        if [semantic_name eq displayed_number] [ result.name = '' ]
+    ]
+
+    int binding = view.binding_id id
+    if [binding ne 0] [
+        result.binding = binding
+        result.revision = state.version binding
+        result.left_dependency = state.dependency binding, false
+        result.right_dependency = state.dependency binding, true
+        result.has_int_value = state.is_int binding
+        if [result.has_int_value] [ result.int_value = state.get_int binding ]
+    ]
+    = result
+]

@@ -1,0 +1,133 @@
+use 'rve' as ui
+
+int total = 10000
+int pool_size = 8
+ptr int labels = null
+int position = 0
+int viewport = 0
+int displayed = 0
+int displayed_total = 0
+int data_revision = 0
+int displayed_revision = 0
+str prefix = 'Item '
+
+# The same eight text nodes are reused as the viewport or data changes.
+fn update_rows [] bool [
+    int first = ui.get_int position
+    if [first eq displayed and total eq displayed_total and data_revision eq displayed_revision] [ = true ]
+    ui.VisibleRange range = ui.virtual_window total, pool_size, first
+    ptr str values = sys.alloc pool_size
+    if [not values] [ = false ]
+    int i = 0
+    bool ok = true
+    int row_count = range.end sub range.first
+    while [i lt row_count] [
+        str digits = int.str [range.first add i add 1]
+        if [not digits] [ ok = false
+            break ]
+        str label = str.concat prefix, digits
+        sys.free digits
+        if [not label] [ ok = false
+            break ]
+        values[i] = label
+        i = i add 1
+    ]
+    if [ok] [ ok = ui.update_virtual_text labels, pool_size, values, row_count ]
+    int filled = i
+    i = 0
+    while [i lt filled] [ sys.free values[i]
+        i = i add 1 ]
+    sys.free values
+    if [ok] [
+        displayed = first
+        displayed_total = total
+        displayed_revision = data_revision
+    ]
+    = ok
+]
+
+fn change_total [int count] bool [
+    if [count lt 0] [ = false ]
+    if [not ui.set_virtual_scroll_count viewport, count, pool_size] [ = false ]
+    total = count
+    = update_rows []
+]
+
+fn main [] int [
+    displayed = 0 sub 1
+    labels = sys.alloc pool_size
+    if [not labels] [ = 1 ]
+    if [not ui.window 'RVE · Virtual list', 480, 520] [ sys.free labels
+        = 1 ]
+    ui.heading 'Virtual list'
+    ui.caption 'Focus the list: arrows, Page Up/Down, Home and End.'
+    position = ui.state_int 0
+    ui.row []
+    int short_list = ui.button '5 items'
+    int empty_list = ui.button 'Empty'
+    int full_list = ui.button '10,000 items'
+    int rename = ui.button 'Rename'
+    ui.end []
+    viewport = ui.virtual_scroll 320, position, [total sub pool_size], 40
+    if [viewport eq 0] [ ui.close []
+        sys.free labels
+        = 1 ]
+    int i = 0
+    while [i lt pool_size] [
+        labels[i] = ui.state_text ''
+        if [labels[i] eq 0 or ui.text_from labels[i] eq 0] [ ui.close []
+            sys.free labels
+            = 1 ]
+        i = i add 1
+    ]
+    ui.end []
+    if [not update_rows [] or not ui.show []] [ ui.close []
+        sys.free labels
+        = 1 ]
+    str capture = process.env 'RVE_VIRTUAL_CAPTURE'
+    if [capture and str.len capture gt 0] [
+        bool ok = str.eq [ui.get_text labels[0]], 'Item 1'
+        if [not ui.scroll_by viewport, 199960] [ ok = false ]
+        if [not update_rows []] [ ok = false ]
+        if [not str.eq [ui.get_text labels[0]], 'Item 5000'] [ ok = false ]
+        if [not str.eq [ui.get_text labels[7]], 'Item 5007'] [ ok = false ]
+        if [not ui.scroll_by viewport, 2147483647] [ ok = false ]
+        if [not update_rows []] [ ok = false ]
+        if [not str.eq [ui.get_text labels[0]], 'Item 9993'] [ ok = false ]
+        if [not str.eq [ui.get_text labels[7]], 'Item 10000'] [ ok = false ]
+        if [not change_total 5] [ ok = false ]
+        if [ui.get_int position ne 0] [ ok = false ]
+        if [not str.eq [ui.get_text labels[4]], 'Item 5'] [ ok = false ]
+        if [not str.eq [ui.get_text labels[5]], ''] [ ok = false ]
+        if [not change_total 0] [ ok = false ]
+        if [not str.eq [ui.get_text labels[0]], ''] [ ok = false ]
+        if [not change_total 10000] [ ok = false ]
+        prefix = 'Row '
+        data_revision = data_revision add 1
+        if [not update_rows []] [ ok = false ]
+        if [not str.eq [ui.get_text labels[0]], 'Row 1'] [ ok = false ]
+        if [ok] [ ok = ui.snapshot capture ]
+        ui.close []
+        sys.free labels
+        = [not ok] as int
+    ]
+    int action = ui.step []
+    while [action ne 0] [
+        bool changed = true
+        if [action eq short_list] [ changed = change_total 5 ]
+        if [action eq empty_list] [ changed = change_total 0 ]
+        if [action eq full_list] [ changed = change_total 10000 ]
+        if [action eq rename] [
+            if [str.eq prefix, 'Item '] [ prefix = 'Row ' ] else [ prefix = 'Item ' ]
+            data_revision = data_revision add 1
+        ]
+        if [not changed or not update_rows []] [ ui.close []
+            sys.free labels
+            = 1 ]
+        action = ui.step []
+    ]
+    bool failed = str.len [ui.error []] gt 0
+    ui.close []
+    sys.free labels
+    = failed as int
+]

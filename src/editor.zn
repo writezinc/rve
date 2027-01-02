@@ -1,0 +1,269 @@
+# Single-line UTF-8 text editing for the focused input. Offsets count bytes
+# internally. SDL preedit offsets count code points.
+use './reactive.zn' as state
+
+link 'pango-1.0'
+link 'glib-2.0'
+
+extern fn pango_get_log_attrs [str text, int length, int level, ptr char language, ptr int attrs, int attrs_len] int
+extern fn pango_language_get_default [] ptr char
+extern fn g_utf8_validate [str text, long length, ptr char end] int
+
+pub struct Range [
+    pub int start
+    pub int end
+]
+
+int binding = 0
+int revision = 0
+int caret = 0
+int anchor = 0
+str composing = null
+int compose_caret = 0
+int compose_end = 0
+
+pub fn clear [] bool [
+    if [not composing] [ = false ]
+    sys.free composing
+    composing = null
+    compose_caret = 0
+    compose_end = 0
+    = true
+]
+
+pub fn attach [int id] int [
+    clear []
+    binding = id
+    revision = state.version id
+    caret = str.len [state.get_text id]
+    anchor = caret
+    = 0
+]
+
+fn sync [] int [
+    if [state.version binding ne revision] [ attach binding ]
+    = 0
+]
+
+fn before [str text, int index] int [
+    if [index le 0] [ = 0 ]
+    index = index sub 1
+    while [index gt 0 and [[str.at text, index] band 192] eq 128] [
+        index = index sub 1
+    ]
+    = index
+]
+
+fn after [str text, int index, int length] int [
+    if [index ge length] [ = length ]
+    index = index add 1
+    while [index lt length and [[str.at text, index] band 192] eq 128] [
+        index = index add 1
+    ]
+    = index
+]
+
+# Pango records cursor boundaries for each Unicode character. Iterate the
+# original UTF-8 bytes alongside those attributes to return byte offsets.
+# Invalid UTF-8 or allocation failure falls back to code-point navigation.
+fn grapheme_boundary [str text, int target, bool forward] int [
+    int length = str.len text
+    if [target le 0 and not forward] [ = 0 ]
+    if [target ge length and forward] [ = length ]
+    if [g_utf8_validate text, [0 sub 1], null eq 0] [
+        if [forward] [ = after text, target, length ]
+        = before text, target
+    ]
+    if [length eq 2147483647] [
+        if [forward] [ = after text, target, length ]
+        = before text, target
+    ]
+    int position = 0
+    int characters = 0
+    while [position lt length] [
+        position = after text, position, length
+        characters = characters add 1
+    ]
+    ptr int attrs = sys.alloc [characters add 1]
+    if [not attrs] [
+        if [forward] [ = after text, target, length ]
+        = before text, target
+    ]
+    pango_get_log_attrs text, length, [0 sub 1], [pango_language_get_default []], attrs, [characters add 1]
+    int byte = 0
+    int char_index = 0
+    int found = 0
+    while [byte le length] [
+        if [[attrs[char_index] band 16] ne 0] [
+            if [forward and byte gt target] [
+                found = byte
+                sys.free attrs
+                = found
+            ]
+            if [not forward and byte lt target] [ found = byte ]
+        ]
+        if [byte eq length] [ break ]
+        byte = after text, byte, length
+        char_index = char_index add 1
+    ]
+    sys.free attrs
+    if [forward] [ = length ]
+    = found
+]
+
+fn valid_offset [str text, int offset, int length] bool [
+    if [offset lt 0 or offset gt length] [ = false ]
+    if [offset eq length] [ = true ]
+    = [[str.at text, offset] band 192] ne 128
+]
+
+# Selection uses UTF-8 byte offsets and preserves the anchor/caret direction.
+pub fn set_selection [int new_anchor, int new_caret] bool [
+    sync []
+    if [binding eq 0] [ = false ]
+    str text = state.get_text binding
+    int length = str.len text
+    if [not valid_offset text, new_anchor, length or not valid_offset text, new_caret, length] [ = false ]
+    clear []
+    anchor = new_anchor
+    caret = new_caret
+    = true
+]
+
+pub fn anchor_offset [] int [
+    sync []
+    = anchor
+]
+
+pub fn selection [] Range [
+    sync []
+    if [caret lt anchor] [ = Range [caret, anchor] ]
+    = Range [anchor, caret]
+]
+
+pub fn caret_offset [] int [
+    sync []
+    = caret
+]
+
+pub fn composition [] str [
+    sync []
+    = composing
+]
+
+pub fn composition_range [] Range [
+    = Range [compose_caret, compose_end]
+]
+
+pub fn preedit [str text, int start, int length] bool [
+    sync []
+    if [binding eq 0] [ = false ]
+    int bytes = str.len text
+    if [bytes eq 0 or bytes gt 1024] [ = clear [] ]
+    str copy = str.slice text, 0, bytes
+    if [not copy] [ = false ]
+    clear []
+    composing = copy
+    int i = 0
+    while [i lt start and compose_caret lt bytes] [
+        compose_caret = after text, compose_caret, bytes
+        i = i add 1
+    ]
+    if [start lt 0] [ compose_caret = bytes ]
+    compose_end = compose_caret
+    i = 0
+    while [i lt length and compose_end lt bytes] [
+        compose_end = after text, compose_end, bytes
+        i = i add 1
+    ]
+    = true
+]
+
+# Returns an owned substitution for drawing preedit and committing edits.
+fn replace [str text, Range range, str insert] str [
+    str left = str.slice text, 0, range.start
+    if [not left] [ = null ]
+    str right = str.slice text, range.end, [str.len text]
+    if [not right] [
+        sys.free left
+        = null
+    ]
+    str prefix = str.concat left, insert
+    sys.free left
+    if [not prefix] [
+        sys.free right
+        = null
+    ]
+    str result = str.concat prefix, right
+    sys.free prefix
+    sys.free right
+    = result
+]
+
+pub fn display [str text] str [
+    if [not composing] [ = null ]
+    = replace text, [selection []], composing
+]
+
+fn edit [str text, Range range, str insert] bool [
+    int removed = range.end sub range.start
+    int inserted = str.len insert
+    if [inserted gt 1024 sub [str.len text] add removed and inserted ge removed] [ = false ]
+    str result = replace text, range, insert
+    if [not result] [ = false ]
+    bool same = str.eq text, result
+    bool changed = state.set_text binding, result
+    sys.free result
+    if [not changed and not same] [ = false ]
+    revision = state.version binding
+    caret = range.start add inserted
+    anchor = caret
+    = true
+]
+
+pub fn commit [str text] bool [
+    sync []
+    if [binding eq 0 or not text] [ = false ]
+    bool did_clear = clear []
+    if [str.len text eq 0] [ = did_clear ]
+    bool changed = edit [state.get_text binding], [selection []], text
+    = changed or did_clear
+]
+
+pub fn erase [bool left] bool [
+    sync []
+    if [binding eq 0 or composing] [ = false ]
+    str text = state.get_text binding
+    Range range = selection []
+    if [range.start eq range.end] [
+        if [left] [ range.start = grapheme_boundary text, range.start, false ]
+        else [ range.end = grapheme_boundary text, range.end, true ]
+    ]
+    if [range.start eq range.end] [ = false ]
+    = edit text, range, ''
+]
+
+pub fn move [bool left, bool edge, bool extend] bool [
+    sync []
+    if [binding eq 0 or composing] [ = false ]
+    str text = state.get_text binding
+    int length = str.len text
+    int target = caret
+    Range range = selection []
+    if [edge] [
+        if [left] [ target = 0 ]
+        else [ target = length ]
+    ] else [
+        if [not extend and range.start ne range.end] [
+            if [left] [ target = range.start ]
+            else [ target = range.end ]
+        ] else [
+            if [left] [ target = grapheme_boundary text, caret, false ]
+            else [ target = grapheme_boundary text, caret, true ]
+        ]
+    ]
+    bool changed = target ne caret or [not extend and anchor ne target]
+    caret = target
+    if [not extend] [ anchor = caret ]
+    = changed
+]

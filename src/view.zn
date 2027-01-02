@@ -1,0 +1,1454 @@
+# The retained tree is built once and stored in insertion order, with every
+# parent preceding its children. Handles survive events and layout changes.
+use './editor.zn' as editor
+use './layout.zn' as layout
+use './reactive.zn' as state
+use './scene.zn' as scene
+use './style.zn' as styles
+
+pub int kind_column = 1
+pub int kind_row = 2
+pub int kind_grid = 3
+pub int kind_cell = 4
+pub int kind_panel = 5
+pub int kind_heading = 6
+pub int kind_text = 7
+pub int kind_caption = 8
+pub int kind_button = 9
+pub int kind_input = 10
+pub int kind_slider = 11
+pub int kind_number = 12
+pub int kind_scroll = 13
+pub int kind_checkbox = 14
+pub int kind_switch = 15
+pub int kind_tab = 16
+pub int kind_tab_page = 17
+pub int kind_textarea = 18
+pub int kind_surface = 19
+
+struct Node [
+    int kind
+    int parent
+    int first_child
+    int last_child
+    int next_sibling
+    int children
+    int preferred_height
+    layout.Rect area
+    str label
+    int binding
+    int revision
+    int next_binding
+    int next_scroll
+    int low
+    int high
+    ptr int columns
+    ptr int rows
+    ptr layout.Track flex_columns
+    ptr layout.Track flex_rows
+    int col
+    int row
+    int col_span
+    int row_span
+    bool custom_style
+    styles.Style style
+    str source
+    str accessible_name
+    bool hidden_button
+    bool button_align_start
+    int scroll_offset
+    int content_height
+    layout.Rect clip
+]
+
+int capacity = 1024
+int track_capacity = 16
+int max_size = 16384
+ptr Node nodes = null
+ptr int column_sizes = null
+ptr int row_sizes = null
+int count = 0
+int base = 0
+int parent = 0
+int first_binding = 0
+int first_scroll = 0
+int last_scroll = 0
+int focus = 0
+int pressed = 0
+int hovered = 0
+int scroll_drag = 0
+int scroll_grab = 0
+bool dirty = false
+int repaint_reasons = 0
+int last_repaint_reasons = 0
+pub int repaint_view = 1
+pub int repaint_binding = 2
+pub int repaint_layout = 4
+pub int repaint_invalidate = 8
+pub int repaint_interaction = 16
+pub int repaint_manual = 32
+bool needs_layout = false
+ptr styles.Theme selected_theme = null
+
+fn blank_area [] layout.Rect [ = layout.rect 0, 0, 0, 0 ]
+
+fn slot [int id] int [
+    if [id le base or id gt base add count] [ = 0 ]
+    = id sub base
+]
+
+fn id_for [int index] int [
+    if [index eq 0] [ = 0 ]
+    = base add index
+]
+
+pub fn reset_view [] int [
+    editor.attach 0
+    int i = 1
+    while [i le count] [
+        if [nodes[i].label] [ sys.free nodes[i].label ]
+        if [nodes[i].source] [ sys.free nodes[i].source ]
+        if [nodes[i].accessible_name] [ sys.free nodes[i].accessible_name ]
+        if [nodes[i].columns] [ sys.free nodes[i].columns ]
+        if [nodes[i].rows] [ sys.free nodes[i].rows ]
+        if [nodes[i].flex_columns] [ sys.free nodes[i].flex_columns ]
+        if [nodes[i].flex_rows] [ sys.free nodes[i].flex_rows ]
+        i = i add 1
+    ]
+    if [nodes] [ sys.free nodes ]
+    if [selected_theme] [ sys.free selected_theme ]
+    if [column_sizes] [ sys.free column_sizes ]
+    if [row_sizes] [ sys.free row_sizes ]
+    nodes = null
+    selected_theme = null
+    column_sizes = null
+    row_sizes = null
+    base = base add count
+    count = 0
+    parent = 0
+    first_binding = 0
+    first_scroll = 0
+    last_scroll = 0
+    focus = 0
+    pressed = 0
+    hovered = 0
+    scroll_drag = 0
+    scroll_grab = 0
+    dirty = false
+    repaint_reasons = 0
+    last_repaint_reasons = 0
+    needs_layout = false
+    = 0
+]
+
+fn add_node [int kind, str label, int binding, int height] int [
+    if [not nodes or count eq capacity or base eq 2147483647 sub count] [ = 0 ]
+    if [parent ne 0] [
+        if [nodes[parent].kind eq kind_grid and kind ne kind_cell] [ = 0 ]
+    ]
+    str copy = null
+    if [label] [
+        copy = str.slice label, 0, [str.len label]
+        if [not copy] [ = 0 ]
+    ]
+    count = count add 1
+    nodes[count] = Node [kind, parent, 0, 0, 0, 0, height, [blank_area []], copy, binding, 0, 0, 0, 0, 0, null, null, null, null, 0, 0, 0, 0, false, [styles.primary selected_theme[0]], null, null, false, false, 0, 0, [blank_area []]]
+    if [parent ne 0] [
+        int previous = nodes[parent].last_child
+        if [previous eq 0] [
+            nodes[parent].first_child = count
+        ] else [
+            nodes[previous].next_sibling = count
+        ]
+        nodes[parent].last_child = count
+        nodes[parent].children = nodes[parent].children add 1
+    ]
+    if [binding ne 0] [
+        nodes[count].next_binding = first_binding
+        first_binding = count
+    ]
+    if [kind eq kind_scroll] [
+        if [last_scroll eq 0] [ first_scroll = count ]
+        else [ nodes[last_scroll].next_scroll = count ]
+        last_scroll = count
+    ]
+    needs_layout = true
+    = id_for count
+]
+
+pub fn init_view [] bool [
+    reset_view []
+    selected_theme = sys.alloc 1
+    nodes = sys.alloc [capacity add 1]
+    column_sizes = sys.alloc track_capacity
+    row_sizes = sys.alloc track_capacity
+    if [not selected_theme or not nodes or not column_sizes or not row_sizes] [
+        reset_view []
+        = false
+    ]
+    selected_theme[0] = styles.dark []
+    if [add_node kind_column, null, 0, 0 eq 0] [
+        reset_view []
+        = false
+    ]
+    parent = 1
+    = true
+]
+
+pub fn set_theme [styles.Theme theme] int [
+    if [not selected_theme] [ = 0 ]
+    selected_theme[0] = theme
+    if [selected_theme[0].spacing lt 0] [ selected_theme[0].spacing = 0 ]
+    if [selected_theme[0].spacing gt 128] [ selected_theme[0].spacing = 128 ]
+    needs_layout = true
+    = 0
+]
+
+pub fn theme [] styles.Theme [
+    if [not selected_theme] [ = styles.dark [] ]
+    = selected_theme[0]
+]
+
+fn container [int kind, int height] int [
+    int id = add_node kind, null, 0, height
+    if [id ne 0] [ parent = slot id ]
+    = id
+]
+
+pub fn row [] int [ = container kind_row, 0 ]
+pub fn column [] int [ = container kind_column, 0 ]
+pub fn panel [] int [ = container kind_panel, 0 ]
+
+# Opens a fixed-height vertical viewport. Close it with end.
+pub fn scroll [int height] int [
+    if [height le 0 or height gt max_size] [ = 0 ]
+    = container kind_scroll, height
+]
+
+# A fixed pool of child nodes stays in place while a writable first-row state
+# follows wheel, keyboard and programmatic scroll requests. The application
+# updates the pool after the state changes.
+pub fn virtual_scroll [int height, int first_row, int max_first, int row_height] int [
+    if [height le 0 or height gt max_size or not state.is_source_int first_row or max_first lt 0 or row_height le 0] [ = 0 ]
+    if [max_first gt [2147483647 sub max_size] div row_height] [ = 0 ]
+    # One viewport owns clamping for a first-row state. Sharing it with a
+    # slider or other bindings is fine, but two viewport limits can conflict.
+    int existing = first_binding
+    while [existing ne 0] [
+        if [nodes[existing].kind eq kind_scroll and nodes[existing].binding eq first_row] [ = 0 ]
+        existing = nodes[existing].next_binding
+    ]
+    int id = add_node kind_scroll, null, first_row, height
+    if [id eq 0] [ = 0 ]
+    int index = slot id
+    nodes[index].low = row_height
+    nodes[index].high = max_first
+    int initial = state.get_int first_row
+    if [initial lt 0] [ state.set_int first_row, 0 ]
+    if [initial gt max_first] [ state.set_int first_row, max_first ]
+    parent = index
+    = id
+]
+
+# Adjust the logical list limit without replacing the viewport or its pool.
+# Invalid requests leave both the limit and the first-row state unchanged.
+pub fn set_virtual_scroll_max [int id, int max_first] bool [
+    int index = slot id
+    if [index eq 0 or max_first lt 0] [ = false ]
+    if [nodes[index].kind ne kind_scroll or nodes[index].binding eq 0] [ = false ]
+    if [not state.is_source_int nodes[index].binding] [ = false ]
+    if [max_first gt [2147483647 sub max_size] div nodes[index].low] [ = false ]
+    int value = state.get_int nodes[index].binding
+    if [value lt 0] [ state.set_int nodes[index].binding, 0 ]
+    if [value gt max_first] [ state.set_int nodes[index].binding, max_first ]
+    if [nodes[index].high ne max_first] [
+        nodes[index].high = max_first
+        needs_layout = true
+    ]
+    = true
+]
+
+# Derive the maximum first row from a logical item count and pool size.
+pub fn set_virtual_scroll_count [int id, int total, int visible] bool [
+    if [total lt 0 or visible le 0] [ = false ]
+    int maximum = 0
+    if [total gt visible] [ maximum = total sub visible ]
+    = set_virtual_scroll_max id, maximum
+]
+
+# Return -1 for a non-virtual viewport or a stale binding. The row is read
+# directly from state, so callers need not wait for a layout pass.
+pub fn virtual_scroll_row [int id] int [
+    int index = slot id
+    if [index eq 0] [ = 0 sub 1 ]
+    if [nodes[index].kind ne kind_scroll or nodes[index].binding eq 0] [ = 0 sub 1 ]
+    if [not state.is_source_int nodes[index].binding] [ = 0 sub 1 ]
+    int row = state.get_int nodes[index].binding
+    if [row lt 0] [ = 0 ]
+    if [row gt nodes[index].high] [ = nodes[index].high ]
+    = row
+]
+
+pub fn virtual_scroll_max [int id] int [
+    int index = slot id
+    if [index eq 0] [ = 0 sub 1 ]
+    if [nodes[index].kind ne kind_scroll or nodes[index].binding eq 0] [ = 0 sub 1 ]
+    if [not state.is_source_int nodes[index].binding] [ = 0 sub 1 ]
+    = nodes[index].high
+]
+
+# Jump directly to a row, clamping to the current logical bounds. Like other
+# state setters, the return value reports whether the stored value changed.
+pub fn set_virtual_scroll_row [int id, int row] bool [
+    int maximum = virtual_scroll_max id
+    if [maximum lt 0] [ = false ]
+    int index = slot id
+    if [row lt 0] [ row = 0 ]
+    if [row gt maximum] [ row = maximum ]
+    if [not state.set_int nodes[index].binding, row] [ = false ]
+    needs_layout = true
+    = true
+]
+
+# Move by logical rows without multiplying large deltas into pixel values.
+pub fn scroll_virtual_rows [int id, int amount] bool [
+    int maximum = virtual_scroll_max id
+    if [maximum lt 0] [ = false ]
+    int row = virtual_scroll_row id
+    if [amount gt 0] [ row = row add [smaller amount, [maximum sub row]] ]
+    if [amount lt 0] [
+        if [amount le 0 sub row] [ row = 0 ] else [ row = row add amount ]
+    ]
+    = set_virtual_scroll_row id, row
+]
+
+pub fn end [] bool [
+    if [parent le 1] [ = false ]
+    parent = nodes[parent].parent
+    = true
+]
+
+fn valid_grid_size [int columns, int rows, int height] bool [
+    = columns gt 0 and columns le track_capacity and rows gt 0 and rows le track_capacity and height gt 0 and height le max_size
+]
+
+# Copies track descriptions. Every direct child is a cell with explicit spans.
+pub fn grid [ptr int columns, int column_count, ptr int rows, int row_count, int height] int [
+    if [not columns or not rows or not valid_grid_size column_count, row_count, height] [ = 0 ]
+    ptr int cols = sys.alloc column_count
+    ptr int lines = sys.alloc row_count
+    if [not cols or not lines] [
+        if [cols] [ sys.free cols ]
+        if [lines] [ sys.free lines ]
+        = 0
+    ]
+    int id = container kind_grid, height
+    if [id eq 0] [
+        sys.free cols
+        sys.free lines
+        = 0
+    ]
+    int i = 0
+    while [i lt column_count] [
+        cols[i] = columns[i]
+        i = i add 1
+    ]
+    i = 0
+    while [i lt row_count] [
+        lines[i] = rows[i]
+        i = i add 1
+    ]
+    nodes[parent].columns = cols
+    nodes[parent].rows = lines
+    nodes[parent].col_span = column_count
+    nodes[parent].row_span = row_count
+    = id
+]
+
+fn copy_tracks [ptr layout.Track source, int count] ptr layout.Track [
+    if [not layout.valid_tracks source, count] [ = null ]
+    ptr layout.Track tracks = sys.alloc count
+    if [not tracks] [ = null ]
+    int i = 0
+    while [i lt count] [
+        tracks[i] = source[i]
+        i = i add 1
+    ]
+    = tracks
+]
+
+# Like grid, but uses fixed or weighted tracks with explicit size limits.
+pub fn flex_grid [ptr layout.Track columns, int column_count, ptr layout.Track rows, int row_count, int height] int [
+    if [not valid_grid_size column_count, row_count, height] [ = 0 ]
+    ptr layout.Track cols = copy_tracks columns, column_count
+    if [not cols] [ = 0 ]
+    ptr layout.Track lines = copy_tracks rows, row_count
+    if [not lines] [
+        sys.free cols
+        = 0
+    ]
+    int id = container kind_grid, height
+    if [id eq 0] [
+        sys.free cols
+        sys.free lines
+        = 0
+    ]
+    nodes[parent].flex_columns = cols
+    nodes[parent].flex_rows = lines
+    nodes[parent].col_span = column_count
+    nodes[parent].row_span = row_count
+    = id
+]
+
+pub fn cell [int col, int row, int col_span, int row_span] int [
+    if [parent eq 0] [ = 0 ]
+    if [nodes[parent].kind ne kind_grid] [ = 0 ]
+    if [col lt 0 or row lt 0 or col_span le 0 or row_span le 0] [ = 0 ]
+    if [col_span gt nodes[parent].col_span sub col or row_span gt nodes[parent].row_span sub row] [ = 0 ]
+    int sibling = nodes[parent].first_child
+    while [sibling ne 0] [
+        int other_col = nodes[sibling].col
+        int other_row = nodes[sibling].row
+        bool intersect_x = col lt other_col add nodes[sibling].col_span and other_col lt col add col_span
+        bool intersect_y = row lt other_row add nodes[sibling].row_span and other_row lt row add row_span
+        if [intersect_x and intersect_y] [ = 0 ]
+        sibling = nodes[sibling].next_sibling
+    ]
+    int id = container kind_cell, 0
+    if [id eq 0] [ = 0 ]
+    nodes[parent].col = col
+    nodes[parent].row = row
+    nodes[parent].col_span = col_span
+    nodes[parent].row_span = row_span
+    = id
+]
+
+pub fn heading [str label] int [ = add_node kind_heading, label, 0, 38 ]
+pub fn text [str label] int [ = add_node kind_text, label, 0, 24 ]
+pub fn caption [str label] int [ = add_node kind_caption, label, 0, 20 ]
+pub fn button [str label] int [ = add_node kind_button, label, 0, 42 ]
+
+pub fn button_from [int binding] int [
+    if [not state.is_text binding] [ = 0 ]
+    = add_node kind_button, null, binding, 42
+]
+
+pub fn set_button_visible [int id, bool visible] bool [
+    int index = slot id
+    if [index eq 0] [ = false ]
+    if [nodes[index].kind ne kind_button] [ = false ]
+    bool hidden = not visible
+    if [nodes[index].hidden_button eq hidden] [ = true ]
+    nodes[index].hidden_button = hidden
+    if [hidden] [
+        if [focus eq index] [ set_focus 0 ]
+        if [pressed eq index] [ pressed = 0 ]
+        if [hovered eq index] [ hovered = 0 ]
+    ]
+    dirty = true
+    = true
+]
+
+pub fn set_button_align_start [int id, bool align_start] bool [
+    int index = slot id
+    if [index eq 0] [ = false ]
+    if [nodes[index].kind ne kind_button] [ = false ]
+    nodes[index].button_align_start = align_start
+    dirty = true
+    = true
+]
+
+pub fn button_align_start [int id] bool [
+    int index = slot id
+    if [index eq 0] [ = false ]
+    = nodes[index].button_align_start
+]
+
+pub fn set_button_style [int id, styles.Style style] bool [
+    int index = slot id
+    if [index eq 0] [ = false ]
+    if [nodes[index].kind ne kind_button] [ = false ]
+    nodes[index].style = style
+    nodes[index].custom_style = true
+    dirty = true
+    = true
+]
+
+pub fn button_style [int id, styles.Theme theme] styles.Style [
+    int index = slot id
+    if [index eq 0] [ = styles.primary theme ]
+    if [nodes[index].custom_style] [ = nodes[index].style ]
+    = styles.primary theme
+]
+
+pub fn text_from [int binding] int [
+    if [not state.is_text binding] [ = 0 ]
+    = add_node kind_text, null, binding, 24
+]
+
+pub fn number [int binding] int [
+    if [not state.is_int binding] [ = 0 ]
+    = add_node kind_number, null, binding, 42
+]
+
+pub fn input [int binding, str placeholder] int [
+    if [not state.is_text binding] [ = 0 ]
+    = add_node kind_input, placeholder, binding, 42
+]
+
+# A multiline, plain-text field. Height is in drawable pixels.
+pub fn textarea [int binding, str placeholder, int height] int [
+    if [not state.is_text binding or height lt 42 or height gt max_size] [ = 0 ]
+    = add_node kind_textarea, placeholder, binding, height
+]
+
+# Checkbox and switch bind a writable integer. Zero is off and nonzero is on.
+pub fn checkbox [str label, int binding] int [
+    if [not state.is_source_int binding] [ = 0 ]
+    = add_node kind_checkbox, label, binding, 42
+]
+
+pub fn switch [str label, int binding] int [
+    if [not state.is_source_int binding] [ = 0 ]
+    = add_node kind_switch, label, binding, 42
+]
+
+pub fn checked [int id] bool [
+    int index = slot id
+    if [index eq 0] [ = false ]
+    int kind = nodes[index].kind
+    if [kind ne kind_checkbox and kind ne kind_switch] [ = false ]
+    = state.get_int nodes[index].binding ne 0
+]
+
+# Tab headers and pages share a writable selection state.
+pub fn tab [str label, int selection, int value] int [
+    if [not state.is_source_int selection] [ = 0 ]
+    int id = add_node kind_tab, label, selection, 42
+    if [id ne 0] [ nodes[slot id].low = value ]
+    = id
+]
+
+pub fn tab_page [int selection, int value] int [
+    if [not state.is_source_int selection] [ = 0 ]
+    int id = add_node kind_tab_page, null, selection, 0
+    if [id ne 0] [
+        parent = slot id
+        nodes[parent].low = value
+    ]
+    = id
+]
+
+pub fn tab_selected [int id] bool [
+    int index = slot id
+    if [index eq 0] [ = false ]
+    if [nodes[index].kind ne kind_tab and nodes[index].kind ne kind_tab_page] [ = false ]
+    = state.get_int nodes[index].binding eq nodes[index].low
+]
+
+# Inactive tab pages hide their complete subtree immediately, even between
+# a state mutation and the next layout pass.
+fn active_subtree [int index] bool [
+    while [index ne 0] [
+        if [nodes[index].kind eq kind_tab_page and not tab_selected [id_for index]] [ = false ]
+        index = nodes[index].parent
+    ]
+    = true
+]
+
+# A focusable element whose content is a recorded surface.
+pub fn surface [int drawing, int height] int [
+    if [drawing le 0 or height le 0 or height gt max_size] [ = 0 ]
+    int id = add_node kind_surface, null, 0, height
+    if [id ne 0] [ nodes[slot id].low = drawing ]
+    = id
+]
+
+pub fn surface_drawing [int id] int [
+    int index = slot id
+    if [index eq 0] [ = 0 ]
+    if [nodes[index].kind ne kind_surface] [ = 0 ]
+    = nodes[index].low
+]
+
+pub fn element_at [int x, int y] int [ = id_for [hit x, y] ]
+
+pub fn slider [int binding, int low, int high] int [
+    if [not state.is_source_int binding or low ge high] [ = 0 ]
+    int id = add_node kind_slider, null, binding, 34
+    if [id eq 0] [ = 0 ]
+    int index = slot id
+    nodes[index].low = low
+    nodes[index].high = high
+    = id
+]
+
+fn smaller [int a, int b] int [
+    if [a lt b] [ = a ]
+    = b
+]
+
+fn bounded [int value, int minimum, int maximum] int [
+    if [value lt minimum] [ = minimum ]
+    if [value gt maximum] [ = maximum ]
+    = value
+]
+
+fn measure [] int [
+    int gap = selected_theme[0].spacing
+    int i = count
+    while [i ge 1] [
+        int kind = nodes[i].kind
+        if [kind eq kind_column or kind eq kind_cell or kind eq kind_panel or kind eq kind_row or kind eq kind_scroll or kind eq kind_tab_page] [
+            int height = 0
+            int child = nodes[i].first_child
+            int visible_children = 0
+            while [child ne 0] [
+                bool included = nodes[child].kind ne kind_tab_page or tab_selected [id_for child]
+                if [included] [
+                    int child_height = nodes[child].preferred_height
+                    if [kind eq kind_row] [
+                        if [child_height gt height] [ height = child_height ]
+                    ] else [
+                        if [visible_children gt 0] [ height = height add gap ]
+                        height = height add child_height
+                    ]
+                    visible_children = visible_children add 1
+                ]
+                child = nodes[child].next_sibling
+            ]
+            if [kind eq kind_panel] [ height = height add gap mul 4 ]
+            if [kind eq kind_scroll] [
+                nodes[i].content_height = height
+                if [nodes[i].binding ne 0 and state.is_source_int nodes[i].binding] [
+                    nodes[i].content_height = nodes[i].area.h add [nodes[i].high mul nodes[i].low]
+                ]
+            ] else [
+                nodes[i].preferred_height = height
+            ]
+        ]
+        i = i sub 1
+    ]
+    = 0
+]
+
+fn place_grid [int index, layout.Rect area, int gap] int [
+    int columns = nodes[index].col_span
+    int rows = nodes[index].row_span
+    if [nodes[index].flex_columns] [
+        layout.resolve_flexible_tracks nodes[index].flex_columns, columns, area.w, gap, column_sizes
+        layout.resolve_flexible_tracks nodes[index].flex_rows, rows, area.h, gap, row_sizes
+    ] else [
+        layout.resolve_tracks nodes[index].columns, columns, area.w, gap, column_sizes
+        layout.resolve_tracks nodes[index].rows, rows, area.h, gap, row_sizes
+    ]
+    int child = nodes[index].first_child
+    while [child ne 0] [
+        nodes[child].area = layout.spatial area, column_sizes, columns, gap, row_sizes, rows, gap, nodes[child].col, nodes[child].row, nodes[child].col_span, nodes[child].row_span
+        child = nodes[child].next_sibling
+    ]
+    = 0
+]
+
+fn place_flow [int index, layout.Rect area, int gap] int [
+    bool horizontal = nodes[index].kind eq kind_row
+    int child = nodes[index].first_child
+    int remaining = 0
+    int cursor = child
+    while [cursor ne 0] [
+        if [nodes[cursor].kind ne kind_tab_page or tab_selected [id_for cursor]] [ remaining = remaining add 1 ]
+        cursor = nodes[cursor].next_sibling
+    ]
+    if [remaining eq 0] [
+        while [child ne 0] [
+            nodes[child].area = layout.rect area.x, area.y, 0, 0
+            child = nodes[child].next_sibling
+        ]
+        = 0
+    ]
+    int row_space = area.w sub [gap mul [remaining sub 1]]
+    if [row_space lt 0] [ row_space = 0 ]
+    int x = area.x
+    int y = area.y
+    bool scrolling = nodes[index].kind eq kind_scroll
+    if [scrolling and nodes[index].binding eq 0] [ y = y sub nodes[index].scroll_offset ]
+    int bottom = area.y add area.h
+    int right = area.x add area.w
+    while [child ne 0] [
+        if [nodes[child].kind eq kind_tab_page and not tab_selected [id_for child]] [
+            nodes[child].area = layout.rect x, y, 0, 0
+            child = nodes[child].next_sibling
+            continue
+        ]
+        int height = smaller nodes[child].preferred_height, [bottom sub y]
+        if [scrolling] [ height = nodes[child].preferred_height ]
+        if [horizontal] [
+            int width = row_space div remaining
+            nodes[child].area = layout.rect x, y, width, height
+            x = smaller [x add width add gap], right
+            row_space = row_space sub width
+            remaining = remaining sub 1
+        ] else [
+            nodes[child].area = layout.rect x, y, area.w, height
+            if [scrolling] [ y = y add height add gap ]
+            else [ y = smaller [y add height add gap], bottom ]
+        ]
+        child = nodes[child].next_sibling
+    ]
+    = 0
+]
+
+pub fn layout_view [int width, int height] int [
+    note_layout []
+    if [count eq 0] [ = 0 ]
+    measure []
+    int gap = selected_theme[0].spacing
+    layout.Rect window = layout.rect 0, 0, [bounded width, 0, max_size], [bounded height, 0, max_size]
+    nodes[1].area = layout.inset window, [gap mul 2]
+    nodes[1].clip = window
+    int i = 1
+    while [i le count] [
+        if [i gt 1] [
+            nodes[i].clip = nodes[nodes[i].parent].clip
+            if [nodes[nodes[i].parent].kind eq kind_scroll] [
+                nodes[i].clip = scene.intersection nodes[i].clip, nodes[nodes[i].parent].area
+            ]
+        ]
+        if [nodes[i].kind eq kind_scroll] [
+            if [nodes[i].binding ne 0] [
+                nodes[i].content_height = nodes[i].area.h
+                nodes[i].scroll_offset = 0
+                if [state.is_source_int nodes[i].binding] [
+                    nodes[i].content_height = nodes[i].area.h add [nodes[i].high mul nodes[i].low]
+                    nodes[i].scroll_offset = [bounded [state.get_int nodes[i].binding], 0, nodes[i].high] mul nodes[i].low
+                ]
+            ]
+            int max_offset = nodes[i].content_height sub nodes[i].area.h
+            if [max_offset lt 0] [ max_offset = 0 ]
+            nodes[i].scroll_offset = bounded nodes[i].scroll_offset, 0, max_offset
+        ]
+        if [nodes[i].first_child ne 0] [
+            layout.Rect area = nodes[i].area
+            if [nodes[i].kind eq kind_grid] [
+                place_grid i, area, gap
+            ] else [
+                if [nodes[i].kind eq kind_panel] [ area = layout.inset area, [gap mul 2] ]
+                place_flow i, area, gap
+            ]
+        ]
+        i = i add 1
+    ]
+    needs_layout = false
+    if [focus ne 0] [
+        if [not focusable focus] [ set_focus 0 ]
+    ]
+    pressed = 0
+    hovered = 0
+    dirty = true
+    = 0
+]
+
+pub fn layout_pending [] bool [ = needs_layout ]
+
+# Check revisions for bound nodes. Integer formatting is retained by the view.
+pub fn update_bindings [] int [
+    int index = first_binding
+    # Normalize all virtual positions first, then flush derived values once.
+    # Otherwise a number visited before its viewport can show stale data for
+    # one frame after an out-of-range external write.
+    state.begin_batch []
+    while [index ne 0] [
+        int binding = nodes[index].binding
+        if [nodes[index].kind eq kind_scroll and state.is_source_int binding] [
+            int current = state.get_int binding
+            if [current lt 0] [ state.set_int binding, 0 ]
+            if [current gt nodes[index].high] [ state.set_int binding, nodes[index].high ]
+        ]
+        index = nodes[index].next_binding
+    ]
+    state.end_batch []
+    index = first_binding
+    while [index ne 0] [
+        int binding = nodes[index].binding
+        int revision = state.version binding
+        if [revision ne nodes[index].revision] [
+            if [nodes[index].kind eq kind_tab_page] [ needs_layout = true ]
+            if [nodes[index].kind eq kind_number] [
+                str number = int.str [state.get_int binding]
+                if [not number] [
+                    index = nodes[index].next_binding
+                    continue
+                ]
+                if [nodes[index].label] [ sys.free nodes[index].label ]
+                nodes[index].label = number
+            ]
+            nodes[index].revision = revision
+            if [nodes[index].kind eq kind_scroll] [ needs_layout = true ]
+            repaint_reasons = repaint_reasons bor repaint_binding
+            dirty = true
+        ]
+        index = nodes[index].next_binding
+    ]
+    = 0
+]
+
+pub fn invalidate [] int [
+    repaint_reasons = repaint_reasons bor repaint_invalidate
+    dirty = true
+    = 0
+]
+
+pub fn paint_pending [] bool [ = dirty ]
+
+# Reasons are a bitmask; ordinary view changes use repaint_view. Explicit
+# render_frame and snapshot calls add repaint_manual.
+pub fn pending_repaint_reasons [] int [
+    if [dirty] [ = repaint_reasons bor repaint_view ]
+    = repaint_reasons
+]
+
+pub fn last_frame_reasons [] int [ = last_repaint_reasons ]
+
+pub fn note_layout [] int [
+    repaint_reasons = repaint_reasons bor repaint_layout
+    = 0
+]
+
+pub fn note_manual [] int [
+    repaint_reasons = repaint_reasons bor repaint_manual
+    = 0
+]
+
+pub fn painted [] int [
+    last_repaint_reasons = pending_repaint_reasons []
+    repaint_reasons = 0
+    dirty = false
+    = 0
+]
+
+pub fn first_element [] int [
+    if [count le 1] [ = 0 ]
+    = id_for 2
+]
+
+pub fn next_element [int id] int [
+    int index = slot id
+    if [index eq 0 or index eq count] [ = 0 ]
+    = id add 1
+]
+
+# Traverse only scroll viewports in insertion order for scrollbar painting.
+pub fn first_scroll_view [] int [ = id_for first_scroll ]
+
+pub fn next_scroll_view [int id] int [
+    int index = slot id
+    if [index eq 0] [ = 0 ]
+    if [nodes[index].kind ne kind_scroll] [ = 0 ]
+    = id_for nodes[index].next_scroll
+]
+
+pub fn element_kind [int id] int [
+    int index = slot id
+    if [index eq 0] [ = 0 ]
+    = nodes[index].kind
+]
+
+pub fn parent_element [int id] int [
+    int index = slot id
+    if [index eq 0] [ = 0 ]
+    if [nodes[index].parent le 1] [ = 0 ]
+    = id_for nodes[index].parent
+]
+
+pub fn binding_id [int id] int [
+    int index = slot id
+    if [index eq 0] [ = 0 ]
+    = nodes[index].binding
+]
+
+pub fn source_location [int id] str [
+    int index = slot id
+    if [index eq 0] [ = '' ]
+    if [nodes[index].source] [ = nodes[index].source ]
+    = ''
+]
+
+pub fn set_source_location [int id, str source] bool [
+    int index = slot id
+    if [index eq 0] [ = false ]
+    str copy = str.slice source, 0, [str.len source]
+    if [not copy] [ = false ]
+    if [nodes[index].source] [ sys.free nodes[index].source ]
+    nodes[index].source = copy
+    = true
+]
+
+pub fn set_accessible_name [int id, str name] bool [
+    int index = slot id
+    if [index eq 0] [ = false ]
+    str copy = str.slice name, 0, [str.len name]
+    if [not copy] [ = false ]
+    if [nodes[index].accessible_name] [ sys.free nodes[index].accessible_name ]
+    nodes[index].accessible_name = copy
+    dirty = true
+    = true
+]
+
+pub fn semantic_label [int id] str [
+    int index = slot id
+    if [index eq 0] [ = '' ]
+    if [nodes[index].accessible_name] [ = nodes[index].accessible_name ]
+    = label id
+]
+
+pub fn visible_bounds [int id] layout.Rect [
+    int index = slot id
+    if [index eq 0] [ = blank_area [] ]
+    = scene.intersection [bounds id], nodes[index].clip
+]
+
+pub fn bounds [int id] layout.Rect [
+    int index = slot id
+    if [index eq 0] [ = blank_area [] ]
+    layout.Rect area = nodes[index].area
+    if [not active_subtree index] [ = layout.rect area.x, area.y, 0, 0 ]
+    if [nodes[index].hidden_button] [ = layout.rect area.x, area.y, 0, 0 ]
+    = area
+]
+
+# Returns storage borrowed until the next mutation of this text or view reset.
+pub fn label [int id] str [
+    int index = slot id
+    if [index eq 0] [ = '' ]
+    if [nodes[index].kind eq kind_button and nodes[index].binding ne 0] [
+        = state.get_text nodes[index].binding
+    ]
+    if [nodes[index].label] [ = nodes[index].label ]
+    = ''
+]
+
+pub fn content [int id] str [
+    int index = slot id
+    if [index eq 0] [ = '' ]
+    int kind = nodes[index].kind
+    if [kind eq kind_input or kind eq kind_textarea or kind eq kind_text and nodes[index].binding ne 0] [
+        = state.get_text nodes[index].binding
+    ]
+    = label id
+]
+
+fn focusable [int index] bool [
+    if [not active_subtree index] [ = false ]
+    if [nodes[index].hidden_button or nodes[index].area.w eq 0 or nodes[index].area.h eq 0] [ = false ]
+    int kind = nodes[index].kind
+    if [kind eq kind_scroll] [ = nodes[index].content_height gt nodes[index].area.h ]
+    if [kind eq kind_slider] [ = nodes[index].area.w gt 16 and nodes[index].area.h ge 12 ]
+    = kind eq kind_surface or kind eq kind_button or kind eq kind_input or kind eq kind_textarea or kind eq kind_checkbox or kind eq kind_switch or kind eq kind_tab
+]
+
+fn hit [int x, int y] int [
+    int i = count
+    while [i gt 1] [
+        if [nodes[i].kind ne kind_scroll and focusable i and layout.contains [visible_bounds [id_for i]], x, y] [ = i ]
+        i = i sub 1
+    ]
+    = 0
+]
+
+fn set_focus [int index] int [
+    if [focus ne index] [
+        focus = index
+        int binding = 0
+        if [index ne 0] [
+            if [nodes[index].kind eq kind_input or nodes[index].kind eq kind_textarea] [ binding = nodes[index].binding ]
+        ]
+        editor.attach binding
+        dirty = true
+        repaint_reasons = repaint_reasons bor repaint_interaction
+    ]
+    = 0
+]
+
+pub fn focused [] int [ = id_for focus ]
+pub fn hovering [] int [ = id_for hovered ]
+pub fn pressing [] int [ = id_for pressed ]
+
+pub fn pointer_leave [] int [
+    if [hovered ne 0] [
+        hovered = 0
+        dirty = true
+        repaint_reasons = repaint_reasons bor repaint_interaction
+    ]
+    = 0
+]
+
+pub fn blur [] int [
+    set_focus 0
+    = 0
+]
+
+pub fn cancel_pointer [] int [
+    scroll_drag = 0
+    scroll_grab = 0
+    if [pressed ne 0 or hovered ne 0] [
+        pressed = 0
+        hovered = 0
+        dirty = true
+        repaint_reasons = repaint_reasons bor repaint_interaction
+    ]
+    = 0
+]
+
+fn reveal_element [int index] int [
+    int ancestor = nodes[index].parent
+    while [ancestor ne 0] [
+        if [nodes[ancestor].kind eq kind_scroll] [
+            layout.Rect area = nodes[index].area
+            layout.Rect viewport = nodes[ancestor].area
+            int delta = 0
+            if [area.y lt viewport.y] [ delta = area.y sub viewport.y ]
+            if [area.y add area.h gt viewport.y add viewport.h] [
+                delta = area.y add area.h sub viewport.y sub viewport.h
+            ]
+            if [scroll_slot ancestor, delta] [
+                layout_view nodes[1].clip.w, nodes[1].clip.h
+            ]
+        ]
+        ancestor = nodes[ancestor].parent
+    ]
+    = 0
+]
+
+pub fn focus_next [bool backwards] int [
+    if [count le 1] [ = 0 ]
+    int step = 1
+    if [backwards] [ step = 0 sub 1 ]
+    int index = focus
+    if [index eq 0] [ index = 1 ]
+    int visited = 0
+    while [visited lt count sub 1] [
+        index = index add step
+        if [index lt 2] [ index = count ]
+        if [index gt count] [ index = 2 ]
+        if [focusable index] [
+            reveal_element index
+            layout.Rect visible = visible_bounds [id_for index]
+            if [visible.w gt 0 and visible.h gt 0] [
+                set_focus index
+                = id_for index
+            ]
+        ]
+        visited = visited add 1
+    ]
+    = 0
+]
+
+fn slider_store [int index, int value] int [
+    state.set_int nodes[index].binding, value
+    = 0
+]
+
+fn slider_at [int index, int x] int [
+    layout.Rect area = layout.inset nodes[index].area, 8
+    int end = area.x add area.w
+    int low = nodes[index].low
+    int high = nodes[index].high
+    if [x le area.x] [ = slider_store index, low ]
+    if [x ge end] [ = slider_store index, high ]
+    float fraction = [x sub area.x] as float div area.w
+    float span = [high as float] sub [low as float]
+    float precise = [low as float] add [span mul fraction]
+    int value = [precise add 0.5] as int
+    if [precise lt 0.0] [ value = [precise sub 0.5] as int ]
+    = slider_store index, value
+]
+
+pub fn slider_offset [int id, int width] int [
+    int index = slot id
+    if [index eq 0 or width le 0] [ = 0 ]
+    if [nodes[index].kind ne kind_slider] [ = 0 ]
+    int low = nodes[index].low
+    int high = nodes[index].high
+    int value = bounded [state.get_int nodes[index].binding], low, high
+    float fraction = [[value as float] sub [low as float]] div [[high as float] sub [low as float]]
+    = [fraction mul width] as int
+]
+
+pub fn pointer_move [int x, int y] int [
+    if [scroll_drag ne 0] [
+        drag_scrollbar scroll_drag, y
+        = 0
+    ]
+    if [pressed ne 0] [
+        if [nodes[pressed].kind eq kind_slider] [ slider_at pressed, x ]
+    ]
+    int index = hit x, y
+    if [hovered ne index] [
+        hovered = index
+        dirty = true
+        repaint_reasons = repaint_reasons bor repaint_interaction
+    ]
+    = 0
+]
+
+pub fn pointer_down [int x, int y] int [
+    int candidate = count
+    while [candidate gt 1] [
+        if [nodes[candidate].kind eq kind_scroll and focusable candidate] [
+            layout.Rect thumb = scrollbar_thumb [id_for candidate]
+            layout.Rect area = nodes[candidate].area
+            layout.Rect clip = visible_bounds [id_for candidate]
+            if [thumb.h gt 0 and x ge area.x add area.w sub 12 and layout.contains clip, x, y] [
+                scroll_drag = candidate
+                pressed = 0
+                scroll_grab = thumb.h div 2
+                if [y ge thumb.y and y lt thumb.y add thumb.h] [ scroll_grab = y sub thumb.y ]
+                set_focus candidate
+                drag_scrollbar candidate, y
+                = 0
+            ]
+        ]
+        candidate = candidate sub 1
+    ]
+    pressed = hit x, y
+    if [pressed eq 0] [
+        int i = count
+        while [i gt 1] [
+            if [nodes[i].kind eq kind_scroll and focusable i and layout.contains [visible_bounds [id_for i]], x, y] [
+                set_focus i
+                = 0
+            ]
+            i = i sub 1
+        ]
+    ]
+    if [hovered ne pressed] [
+        hovered = pressed
+        dirty = true
+        repaint_reasons = repaint_reasons bor repaint_interaction
+    ]
+    set_focus pressed
+    if [pressed ne 0] [
+        dirty = true
+        repaint_reasons = repaint_reasons bor repaint_interaction
+        if [nodes[pressed].kind eq kind_slider] [ slider_at pressed, x ]
+    ]
+    = 0
+]
+
+pub fn pointer_up [int x, int y] int [
+    if [scroll_drag ne 0] [
+        drag_scrollbar scroll_drag, y
+        scroll_drag = 0
+        scroll_grab = 0
+        = 0
+    ]
+    int previous = pressed
+    if [previous eq 0] [ = 0 ]
+    pressed = 0
+    dirty = true
+    repaint_reasons = repaint_reasons bor repaint_interaction
+    int kind = nodes[previous].kind
+    if [kind eq kind_slider] [ slider_at previous, x ]
+    if [hit x, y ne previous] [ = 0 ]
+    = activate_element [id_for previous]
+]
+
+# Activation toggles controls and returns the stable handle for the caller.
+pub fn activate_element [int id] int [
+    int index = slot id
+    if [index eq 0] [ = 0 ]
+    if [not focusable index] [ = 0 ]
+    int kind = nodes[index].kind
+    if [kind eq kind_checkbox or kind eq kind_switch] [
+        int value = 1
+        if [checked id] [ value = 0 ]
+        if [not state.set_int nodes[index].binding, value] [ = 0 ]
+        dirty = true
+        repaint_reasons = repaint_reasons bor repaint_interaction
+        = id
+    ]
+    if [kind eq kind_tab] [
+        state.set_int nodes[index].binding, nodes[index].low
+        needs_layout = true
+        dirty = true
+        repaint_reasons = repaint_reasons bor repaint_interaction
+        = id
+    ]
+    if [kind eq kind_button] [ = id ]
+    = 0
+]
+
+pub fn activate [] int [
+    if [focus eq 0] [ = 0 ]
+    = activate_element [id_for focus]
+]
+
+pub fn adjust [bool increase] int [
+    if [focus eq 0] [ = 0 ]
+    if [nodes[focus].kind ne kind_slider] [ = 0 ]
+    int low = nodes[focus].low
+    int high = nodes[focus].high
+    int value = bounded [state.get_int nodes[focus].binding], low, high
+    if [increase and value lt high] [ value = value add 1 ]
+    if [not increase and value gt low] [ value = value sub 1 ]
+    = slider_store focus, value
+]
+
+pub fn append_input [str text] bool [
+    bool changed = editor.commit text
+    if [changed] [
+        dirty = true
+        repaint_reasons = repaint_reasons bor repaint_interaction
+    ]
+    = changed
+]
+
+pub fn edit_input [str text, int start, int length] int [
+    if [editor.preedit text, start, length] [
+        dirty = true
+        repaint_reasons = repaint_reasons bor repaint_interaction
+    ]
+    = 0
+]
+
+pub fn erase_input [] bool [
+    bool changed = editor.erase true
+    if [changed] [
+        dirty = true
+        repaint_reasons = repaint_reasons bor repaint_interaction
+    ]
+    = changed
+]
+
+pub fn delete_input [] bool [
+    bool changed = editor.erase false
+    if [changed] [
+        dirty = true
+        repaint_reasons = repaint_reasons bor repaint_interaction
+    ]
+    = changed
+]
+
+pub fn move_input [bool left, bool edge, bool extend] int [
+    if [editor.move left, edge, extend] [
+        dirty = true
+        repaint_reasons = repaint_reasons bor repaint_interaction
+    ]
+    = 0
+]
+
+pub fn can_focus [int id] bool [
+    int index = slot id
+    if [index eq 0] [ = false ]
+    = focusable index
+]
+
+pub fn focus_element [int id] bool [
+    if [not can_focus id] [ = false ]
+    reveal_element [slot id]
+    layout.Rect visible = visible_bounds id
+    if [visible.w le 0 or visible.h le 0] [ = false ]
+    set_focus [slot id]
+    = true
+]
+
+pub fn slider_range [int id, bool upper] int [
+    int index = slot id
+    if [index eq 0] [ = 0 ]
+    if [nodes[index].kind ne kind_slider] [ = 0 ]
+    if [upper] [ = nodes[index].high ]
+    = nodes[index].low
+]
+
+pub fn set_slider_value [int id, int value] bool [
+    int index = slot id
+    if [index eq 0] [ = false ]
+    if [nodes[index].kind ne kind_slider] [ = false ]
+    int clamped = bounded value, nodes[index].low, nodes[index].high
+    = state.set_int nodes[index].binding, clamped
+]
+
+pub fn scroll_content_height [int id] int [
+    int index = slot id
+    if [index eq 0] [ = 0 ]
+    if [nodes[index].kind ne kind_scroll] [ = 0 ]
+    = nodes[index].content_height
+]
+
+pub fn scroll_offset [int id] int [
+    int index = slot id
+    if [index eq 0] [ = 0 ]
+    if [nodes[index].kind ne kind_scroll] [ = 0 ]
+    = nodes[index].scroll_offset
+]
+
+# Pixel extent from the last layout, or -1 for an invalid scroll handle.
+# Virtual extents are derived from the live logical limit immediately.
+pub fn scroll_max [int id] int [
+    int index = slot id
+    if [index eq 0] [ = 0 sub 1 ]
+    if [nodes[index].kind ne kind_scroll] [ = 0 sub 1 ]
+    if [nodes[index].binding ne 0] [
+        if [not state.is_source_int nodes[index].binding] [ = 0 sub 1 ]
+        = nodes[index].high mul nodes[index].low
+    ]
+    int maximum = nodes[index].content_height sub nodes[index].area.h
+    if [maximum lt 0] [ = 0 ]
+    = maximum
+]
+
+# For virtual viewports, pixel positions snap down to a logical row. For
+# ordinary viewports the content extent is determined by the last layout.
+pub fn scroll_to [int id, int pixels] bool [
+    int maximum = scroll_max id
+    if [maximum lt 0] [ = false ]
+    int index = slot id
+    if [pixels lt 0] [ pixels = 0 ]
+    if [pixels gt maximum] [ pixels = maximum ]
+    if [nodes[index].binding ne 0] [ = set_virtual_scroll_row id, [pixels div nodes[index].low] ]
+    if [nodes[index].scroll_offset eq pixels] [ = false ]
+    nodes[index].scroll_offset = pixels
+    needs_layout = true
+    = true
+]
+
+# Shared geometry keeps scrollbar painting and pointer hit testing aligned.
+pub fn scrollbar_thumb [int id] layout.Rect [
+    int index = slot id
+    if [index eq 0] [ = blank_area [] ]
+    if [nodes[index].kind ne kind_scroll] [ = blank_area [] ]
+    layout.Rect area = nodes[index].area
+    int content = nodes[index].content_height
+    if [content le area.h or area.w lt 6 or area.h le 0] [ = blank_area [] ]
+    int height = [[area.h as float] mul [area.h as float] div content] as int
+    if [height lt 12] [ height = smaller 12, area.h ]
+    int travel = area.h sub height
+    int maximum = content sub area.h
+    int offset = [[[nodes[index].scroll_offset] as float] mul travel div maximum] as int
+    = layout.rect [area.x add area.w sub 4], [area.y add offset], 3, height
+]
+
+fn drag_scrollbar [int index, int y] int [
+    if [not focusable index] [ scroll_drag = 0
+        = 0 ]
+    layout.Rect area = nodes[index].area
+    layout.Rect thumb = scrollbar_thumb [id_for index]
+    int travel = area.h sub thumb.h
+    if [thumb.h le 0 or travel le 0] [ = 0 ]
+    int relative = 0
+    if [y gt area.y add scroll_grab] [ relative = y sub area.y sub scroll_grab ]
+    if [relative gt travel] [ relative = travel ]
+    if [nodes[index].binding ne 0] [
+        if [not state.is_source_int nodes[index].binding] [ scroll_drag = 0
+            = 0 ]
+        int row = 0
+        if [relative eq travel] [ row = nodes[index].high ]
+        else [ row = [[relative as float] mul nodes[index].high div travel] as int ]
+        if [state.set_int nodes[index].binding, row] [ needs_layout = true ]
+    ] else [
+        int maximum = nodes[index].content_height sub area.h
+        int offset = 0
+        if [relative eq travel] [ offset = maximum ]
+        else [ offset = [[relative as float] mul maximum div travel] as int ]
+        if [offset ne nodes[index].scroll_offset] [
+            nodes[index].scroll_offset = offset
+            needs_layout = true
+        ]
+    ]
+    = 0
+]
+
+fn scroll_slot [int index, int amount] bool [
+    if [nodes[index].binding ne 0] [
+        if [not state.is_source_int nodes[index].binding] [ = false ]
+        int old_row = bounded [state.get_int nodes[index].binding], 0, nodes[index].high
+        int step = amount div nodes[index].low
+        if [step eq 0 and amount gt 0] [ step = 1 ]
+        if [step eq 0 and amount lt 0] [ step = 0 sub 1 ]
+        int new_row = old_row
+        if [step gt 0] [ new_row = old_row add [smaller step, [nodes[index].high sub old_row]] ]
+        if [step lt 0] [
+            if [step le 0 sub old_row] [ new_row = 0 ] else [ new_row = old_row add step ]
+        ]
+        if [new_row eq old_row] [ = false ]
+        state.set_int nodes[index].binding, new_row
+        needs_layout = true
+        = true
+    ]
+    int maximum = nodes[index].content_height sub nodes[index].area.h
+    if [maximum lt 0] [ maximum = 0 ]
+    int old = nodes[index].scroll_offset
+    int offset = old
+    if [amount gt 0] [ offset = old add [smaller amount, [maximum sub old]] ]
+    if [amount lt 0] [
+        if [amount le 0 sub old] [ offset = 0 ]
+        else [ offset = old add amount ]
+    ]
+    if [offset eq old] [ = false ]
+    nodes[index].scroll_offset = offset
+    needs_layout = true
+    = true
+]
+
+pub fn scroll_by [int id, int amount] bool [
+    int index = slot id
+    if [index eq 0] [ = false ]
+    if [nodes[index].kind ne kind_scroll] [ = false ]
+    = scroll_slot index, amount
+]
+
+pub fn scroll_target_at [int x, int y] int [
+    int i = count
+    while [i gt 1] [
+        if [nodes[i].kind eq kind_scroll and layout.contains [visible_bounds [id_for i]], x, y] [
+            = id_for i
+        ]
+        i = i sub 1
+    ]
+    = 0
+]
+
+pub fn scroll_at [int x, int y, int amount] bool [
+    int i = slot [scroll_target_at x, y]
+    while [i ne 0] [
+        if [nodes[i].kind eq kind_scroll] [
+            if [scroll_slot i, amount] [ = true ]
+        ]
+        i = nodes[i].parent
+    ]
+    = false
+]
+
+pub fn scroll_focused [bool down] bool [
+    int index = focus
+    while [index ne 0] [
+        if [nodes[index].kind eq kind_scroll] [
+            int amount = nodes[index].area.h
+            if [not down] [ amount = 0 sub amount ]
+            if [scroll_slot index, amount] [ = true ]
+        ]
+        index = nodes[index].parent
+    ]
+    = false
+]
+
+# Home/End apply only when the viewport itself has focus. Nested controls,
+# especially text editors, retain their own key handling.
+pub fn scroll_focused_edge [bool end] bool [
+    if [focus eq 0] [ = false ]
+    if [nodes[focus].kind ne kind_scroll] [ = false ]
+    int distance = 2147483647
+    if [not end] [ distance = 0 sub distance ]
+    = scroll_slot focus, distance
+]
+
+# Arrow keys move one logical row in a virtual viewport, or 40 pixels in an
+# ordinary viewport. Only the focused viewport handles this shortcut.
+pub fn scroll_focused_line [bool down] bool [
+    if [focus eq 0] [ = false ]
+    if [nodes[focus].kind ne kind_scroll] [ = false ]
+    int distance = 40
+    if [nodes[focus].binding ne 0] [ distance = nodes[focus].low ]
+    if [not down] [ distance = 0 sub distance ]
+    = scroll_slot focus, distance
+]

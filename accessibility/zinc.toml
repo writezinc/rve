@@ -1,0 +1,5 @@
+[package]
+name = "rve-accessibility"
+version = "0.1.0"
+kind = "library"
+entry = "lib.zn"

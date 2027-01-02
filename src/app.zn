@@ -1,0 +1,905 @@
+use './animation.zn' as animation
+use './editor.zn' as editor
+use './layout.zn' as layout
+use './platform.zn' as native
+use './reactive.zn' as state
+use './scene.zn' as scene
+use './style.zn' as styles
+use './surface.zn' as surfaces
+use './view.zn' as view
+use './wheel.zn' as wheel
+
+extern fn SDL_GetTicks [] long
+
+str title = null
+int width = 0
+int height = 0
+int minimum_width = 0
+int minimum_height = 0
+str family = null
+str last_error = null
+bool visible = false
+int active_input = 0
+int last_key_code = 0
+int last_key_modifiers = 0
+
+# Pointer event delivered with the surface handle returned by step.
+pub int surface_press = 1
+pub int surface_drag = 2
+pub int surface_release = 3
+pub int surface_wheel = 4
+int pointer_event = 0
+int pointer_x = 0
+int pointer_y = 0
+int pointer_button = 0
+int pointer_wheel = 0
+
+# Millisecond clock accepted by the animation API. The signed Zinc value is
+# the low 32 bits of SDL's monotonic tick counter, matching app.step.
+pub fn ticks [] int [ = SDL_GetTicks [] as int ]
+
+# Last key-down processed by step, or zero for other events. Read after step.
+pub fn last_key [] int [ = last_key_code ]
+
+pub fn last_key_shift [] bool [ = [last_key_modifiers band native.mod_shift] ne 0 ]
+pub fn last_key_ctrl [] bool [ = [last_key_modifiers band native.mod_ctrl] ne 0 ]
+
+# A custom-drawn element. Record its content between surface_begin and
+# surface_end; the recording stays on screen until it is replaced.
+pub fn surface [int preferred_height] int [
+    if [not title] [ = 0 ]
+    int drawing = surfaces.create []
+    if [drawing eq 0] [ = 0 ]
+    = view.surface drawing, preferred_height
+]
+
+pub fn surface_begin [int id] bool [ = surfaces.begin [view.surface_drawing id] ]
+
+pub fn surface_end [] int [
+    surfaces.finish []
+    view.invalidate []
+    = 0
+]
+
+# Width of a label at a pixel size. Zero until the window is shown.
+pub fn text_width [str label, int size] int [ = native.text_width label, size ]
+
+# Opacity runs from 0 to 255.
+pub fn surface_fill [int x, int y, int w, int h, int color, int opacity] bool [
+    = surfaces.add surfaces.op_fill, x, y, w, h, color, opacity, null
+]
+
+pub fn surface_round [int x, int y, int w, int h, int radius, int color] bool [
+    = surfaces.add surfaces.op_round, x, y, w, h, color, radius, null
+]
+
+pub fn surface_line [int x1, int y1, int x2, int y2, int color] bool [
+    = surfaces.add surfaces.op_line, x1, y1, x2, y2, color, 0, null
+]
+
+pub fn surface_text [int x, int y, str label, int size, int color] bool [
+    if [not label] [ = false ]
+    = surfaces.add surfaces.op_text, x, y, 0, 0, color, size, label
+]
+
+pub fn surface_image [ptr int pixels, int pixels_w, int pixels_h, int x, int y, int w, int h] bool [
+    = surfaces.image pixels, pixels_w, pixels_h, x, y, w, h
+]
+
+# Read these immediately after step returns a surface handle.
+pub fn surface_event [] int [ = pointer_event ]
+pub fn surface_x [] int [ = pointer_x ]
+pub fn surface_y [] int [ = pointer_y ]
+pub fn surface_button [] int [ = pointer_button ]
+# Whole scroll steps, positive away from the user.
+pub fn surface_wheel_steps [] int [ = pointer_wheel ]
+
+fn surface_action [int id, int event] int [
+    layout.Rect area = view.bounds id
+    pointer_event = event
+    pointer_x = native.event_x [] sub area.x
+    pointer_y = native.event_y [] sub area.y
+    = id
+]
+
+fn is_surface [int id] bool [ = view.element_kind id eq view.kind_surface ]
+
+fn release_window [] int [
+    if [visible] [
+        surfaces.release_textures []
+        native.close []
+        view.blur []
+        view.cancel_pointer []
+    ]
+    visible = false
+    active_input = 0
+    last_key_code = 0
+    wheel.reset []
+    = 0
+]
+
+pub fn close [] int [
+    release_window []
+    animation.reset []
+    view.reset_view []
+    surfaces.reset []
+    state.reset []
+    if [title] [ sys.free title ]
+    if [family] [ sys.free family ]
+    if [last_error] [ sys.free last_error ]
+    title = null
+    family = null
+    last_error = null
+    width = 0
+    height = 0
+    minimum_width = 0
+    minimum_height = 0
+    = 0
+]
+
+# Creates the retained app. The native window is opened by show or run.
+pub fn window [str label, int w, int h] bool [
+    if [title or not label or w le 0 or h le 0 or w gt 16384 or h gt 16384] [ = false ]
+    str copy = str.slice label, 0, [str.len label]
+    if [not copy] [ = false ]
+    if [not view.init_view []] [
+        sys.free copy
+        = false
+    ]
+    title = copy
+    width = w
+    height = h
+    = true
+]
+
+pub fn minimum_size [int w, int h] bool [
+    if [not title or w le 0 or h le 0 or w gt width or h gt height] [ = false ]
+    if [visible] [
+        if [not native.minimum_size w, h] [ = false ]
+    ]
+    minimum_width = w
+    minimum_height = h
+    = true
+]
+
+pub fn font [str name] bool [
+    if [not title or not name] [ = false ]
+    str copy = str.slice name, 0, [str.len name]
+    if [not copy] [ = false ]
+    if [family] [ sys.free family ]
+    family = copy
+    if [visible] [ native.set_font family ]
+    view.invalidate []
+    = true
+]
+
+fn set_error [str fallback] int [
+    str reason = native.error []
+    if [not reason] [ reason = fallback ]
+    if [str.eq reason, ''] [ reason = fallback ]
+    if [last_error] [ sys.free last_error ]
+    last_error = str.slice reason, 0, [str.len reason]
+    = 0
+]
+
+# Diagnostic text is borrowed until another show or close.
+pub fn window_title [] str [
+    if [title] [ = title ]
+    = ''
+]
+
+pub fn error [] str [
+    if [last_error] [ = last_error ]
+    = ''
+]
+
+fn fill [layout.Rect area, int rgb] int [
+    = native.fill area.x, area.y, area.w, area.h, rgb
+]
+
+fn smaller [int a, int b] int [
+    if [a lt b] [ = a ]
+    = b
+]
+
+fn rounded [layout.Rect area, int radius, int color] int [
+    int r = smaller radius, 24
+    r = smaller r, [smaller [area.w div 2], [area.h div 2]]
+    if [r le 0] [ = fill area, color ]
+    native.fill area.x, [area.y add r], area.w, [area.h sub r mul 2], color
+    int inset = r
+    int y = 0
+    while [y lt r] [
+        int distance = r sub y sub 1
+        while [inset gt 0 and [[r sub inset add 1] mul [r sub inset add 1] add distance mul distance] le r mul r] [
+            inset = inset sub 1
+        ]
+        int w = area.w sub inset mul 2
+        native.fill [area.x add inset], [area.y add y], w, 1, color
+        native.fill [area.x add inset], [area.y add area.h sub y sub 1], w, 1, color
+        y = y add 1
+    ]
+    = 0
+]
+
+fn frame [layout.Rect area, int radius, int border, int background] int [
+    rounded area, radius, border
+    rounded [layout.inset area, 1], [radius sub 1], background
+    = 0
+]
+
+fn draw_button [int id, layout.Rect area, styles.Theme theme] int [
+    styles.Style preset = view.button_style id, theme
+    int border = preset.border
+    if [view.hovering [] eq id] [ border = theme.foreground ]
+    if [view.focused [] eq id] [ border = theme.foreground ]
+    if [view.pressing [] eq id and view.hovering [] eq id] [
+        frame area, preset.radius, border, theme.surface
+    ] else [
+        frame area, preset.radius, border, preset.background
+    ]
+    str label = view.label id
+    int text_width = native.text_width label, 15
+    int left = [area.w sub text_width] div 2
+    int padding = preset.padding
+    if [padding lt 0] [ padding = 0 ]
+    if [padding gt area.w div 2] [ padding = area.w div 2 ]
+    if [left lt padding or view.button_align_start id] [ left = padding ]
+    int color = preset.foreground
+    if [view.pressing [] eq id and view.hovering [] eq id] [ color = theme.foreground ]
+    native.text [area.x add left], [area.y add 11], label, 15, color
+    = 0
+]
+
+fn text_span [str value, editor.Range range, int x, int y, int height, int color] int [
+    int a = native.text_caret value, 16, range.start
+    int b = native.text_caret value, 16, range.end
+    if [a gt b] [
+        int temp = a
+        a = b
+        b = temp
+    ]
+    = native.fill [x add a], y, [b sub a], height, color
+]
+
+# Draw a selection line by line so newline bytes never contribute to a
+# horizontal caret position.
+fn textarea_span [str value, editor.Range range, int x, int y, int color] int [
+    int length = str.len value
+    int line_start = 0
+    int line_y = y
+    int cursor = 0
+    while [cursor le length] [
+        int line_end = cursor
+        while [line_end lt length and [str.at value, line_end] ne 10] [ line_end = line_end add 1 ]
+        int start = range.start
+        if [start lt line_start] [ start = line_start ]
+        int end = range.end
+        if [end gt line_end] [ end = line_end ]
+        if [start lt end] [
+            str line = str.slice value, line_start, line_end
+            if [line] [
+                int a = native.text_caret line, 16, [start sub line_start]
+                int b = native.text_caret line, 16, [end sub line_start]
+                if [a gt b] [
+                    int temp = a
+                    a = b
+                    b = temp
+                ]
+                native.fill [x add a], line_y, [b sub a], 20, color
+                sys.free line
+            ]
+        ]
+        if [line_end eq length] [ break ]
+        line_start = line_end add 1
+        line_y = line_y add 20
+        cursor = line_start
+    ]
+    = 0
+]
+
+fn draw_textarea [int id, layout.Rect area, styles.Theme theme] int [
+    bool selected = view.focused [] eq id
+    int border = theme.border
+    if [selected] [ border = theme.accent ]
+    frame area, theme.radius, border, theme.surface
+    layout.Rect field = layout.inset area, 11
+    if [field.w lt 4 or field.h lt 4] [ = 0 ]
+    layout.Rect field_clip = scene.intersection field, [view.visible_bounds id]
+    native.clip field_clip.x, field_clip.y, field_clip.w, field_clip.h
+    str original = view.content id
+    str value = original
+    str composed = null
+    int offset = 0
+    editor.Range range = editor.Range [0, 0]
+    if [selected] [
+        range = editor.selection []
+        offset = editor.caret_offset []
+        composed = editor.display original
+        if [composed] [
+            value = composed
+            editor.Range composition = editor.composition_range []
+            offset = range.start add composition.start
+        ]
+    ]
+
+    int line_start = 0
+    int line_number = 0
+    int cursor = 0
+    while [cursor lt offset and cursor lt [str.len value]] [
+        if [[str.at value, cursor] eq 10] [
+            line_start = cursor add 1
+            line_number = line_number add 1
+        ]
+        cursor = cursor add 1
+    ]
+    int line_end = line_start
+    while [line_end lt [str.len value] and [str.at value, line_end] ne 10] [ line_end = line_end add 1 ]
+    str caret_line = str.slice value, line_start, offset
+    int caret_x = native.text_caret caret_line, 16, [str.len caret_line]
+    if [caret_line] [ sys.free caret_line ]
+    int x = field.x add 2
+    int y = field.y add 2
+    int line_height = 20
+    int max_x = field.w sub 4
+    if [caret_x gt max_x] [ x = x sub [caret_x sub max_x] ]
+    if [line_number mul line_height gt field.h sub line_height] [
+        y = y sub [line_number mul line_height sub field.h add line_height]
+    ]
+    if [selected and not composed] [ textarea_span value, range, x, y, theme.border ]
+    if [composed] [
+        editor.Range composition = editor.composition_range []
+        textarea_span value, [editor.Range [offset, [range.start add composition.end]]], x, y, theme.border
+    ]
+    if [str.eq value, ''] [
+        native.text x, y, [view.label id], 16, theme.muted
+    ] else [
+        native.text x, y, value, 16, theme.foreground
+    ]
+    if [composed] [
+        int end = range.start add [str.len [editor.composition []]]
+        textarea_span value, [editor.Range [range.start, end]], x, y, theme.accent
+        sys.free composed
+    ]
+    if [selected] [
+        int caret_y = y add [line_number mul line_height]
+        int caret = x add caret_x
+        if [caret lt field.x] [ caret = field.x ]
+        caret = smaller caret, [field.x add field.w sub 1]
+        native.fill caret, caret_y, 1, 18, theme.foreground
+        native.text_input_area field.x, caret_y, field.w, 20, [caret sub field.x]
+    ]
+    = 0
+]
+
+fn draw_input [int id, layout.Rect area, styles.Theme theme] int [
+    bool selected = view.focused [] eq id
+    int border = theme.border
+    if [selected] [ border = theme.accent ]
+    frame area, theme.radius, border, theme.surface
+    layout.Rect field = layout.inset area, 11
+    if [field.w lt 4] [ = 0 ]
+    layout.Rect field_clip = scene.intersection [layout.rect field.x, area.y, field.w, area.h], [view.visible_bounds id]
+    native.clip field_clip.x, field_clip.y, field_clip.w, field_clip.h
+    str original = view.content id
+    str value = original
+    str composed = null
+    int offset = 0
+    editor.Range range = editor.Range [0, 0]
+    if [selected] [
+        range = editor.selection []
+        offset = editor.caret_offset []
+        composed = editor.display original
+        if [composed] [
+            value = composed
+            editor.Range composition = editor.composition_range []
+            offset = range.start add composition.start
+        ]
+    ]
+
+    int x = field.x add 2
+    int y = area.y add 10
+    int caret_x = 0
+    if [selected] [
+        caret_x = native.text_caret value, 16, offset
+        if [caret_x gt field.w sub 4] [ x = x sub [caret_x sub [field.w sub 4]] ]
+    ]
+    if [composed] [
+        editor.Range composition = editor.composition_range []
+        text_span value, [editor.Range [offset, [range.start add composition.end]]], x, y, 20, theme.border
+    ] else [
+        if [selected] [ text_span value, range, x, y, 20, theme.border ]
+    ]
+    if [str.eq value, ''] [
+        native.text x, y, [view.label id], 16, theme.muted
+    ] else [
+        native.text x, y, value, 16, theme.foreground
+    ]
+    if [composed] [
+        int end = range.start add [str.len [editor.composition []]]
+        text_span value, [editor.Range [range.start, end]], x, [y add 19], 1, theme.accent
+        sys.free composed
+    ]
+    if [selected] [
+        int caret = x add caret_x
+        if [caret lt field.x] [ caret = field.x ]
+        caret = smaller caret, [field.x add field.w sub 1]
+        native.fill caret, y, 1, [smaller [area.h sub 10], 20], theme.foreground
+        native.text_input_area field.x, y, field.w, 20, [caret sub field.x]
+    ]
+    = 0
+]
+
+fn draw_slider [int id, layout.Rect area, styles.Theme theme] int [
+    int x = area.x add 8
+    int w = area.w sub 16
+    if [w le 0] [ = 0 ]
+    int y = area.y add area.h div 2
+    int amount = view.slider_offset id, w
+    native.fill x, [y sub 2], w, 4, theme.border
+    native.fill x, [y sub 2], amount, 4, theme.accent
+    int knob = x add amount
+    int color = theme.accent
+    if [view.focused [] eq id or view.hovering [] eq id] [ color = theme.foreground ]
+    rounded [layout.rect [knob sub 6], [y sub 6], 12, 12], 6, color
+    = 0
+]
+
+fn draw_scrollbar [int id, styles.Theme theme] int [
+    layout.Rect area = view.bounds id
+    layout.Rect clip = view.visible_bounds id
+    if [clip.w le 0 or clip.h le 0] [ = 0 ]
+    native.clip clip.x, clip.y, clip.w, clip.h
+    layout.Rect thumb = view.scrollbar_thumb id
+    if [thumb.h gt 0] [ native.fill thumb.x, thumb.y, thumb.w, thumb.h, theme.border ]
+    = 0
+]
+
+fn draw_toggle [int id, layout.Rect area, styles.Theme theme] int [
+    int kind = view.element_kind id
+    bool on = view.checked id
+    int border = theme.border
+    if [view.focused [] eq id or view.hovering [] eq id] [ border = theme.foreground ]
+    int y = area.y add [area.h sub 22] div 2
+    int background = theme.surface
+    if [on] [ background = theme.accent ]
+    int label_x = area.x add 34
+    if [kind eq view.kind_checkbox] [
+        frame [layout.rect area.x, y, 22, 22], 4, border, background
+        if [on] [
+            native.fill [area.x add 5], [y add 10], 5, 3, theme.accent_text
+            native.fill [area.x add 8], [y add 12], 3, 3, theme.accent_text
+            native.fill [area.x add 11], [y add 8], 3, 7, theme.accent_text
+            native.fill [area.x add 14], [y add 6], 3, 5, theme.accent_text
+        ]
+    ] else [
+        frame [layout.rect area.x, y, 40, 22], 11, border, background
+        int knob = area.x add 3
+        if [on] [ knob = area.x add 21 ]
+        int color = theme.foreground
+        if [on] [ color = theme.accent_text ]
+        rounded [layout.rect knob, [y add 3], 16, 16], 8, color
+        label_x = area.x add 52
+    ]
+    native.text label_x, [area.y add 11], [view.label id], 16, theme.foreground
+    = 0
+]
+
+fn draw_tab [int id, layout.Rect area, styles.Style style, styles.Theme theme] int [
+    int border = style.border
+    if [view.focused [] eq id or view.hovering [] eq id] [ border = theme.foreground ]
+    frame area, style.radius, border, style.background
+    str label = view.label id
+    int left = [area.w sub [native.text_width label, 15]] div 2
+    if [left lt 4] [ left = 4 ]
+    native.text [area.x add left], [area.y add 11], label, 15, style.foreground
+    = 0
+]
+
+fn draw_surface [int id, layout.Rect area, layout.Rect clip] int [
+    int drawing = view.surface_drawing id
+    int total = surfaces.op_count drawing
+    int i = 0
+    while [i lt total] [
+        surfaces.Op op = surfaces.op drawing, i
+        int x = area.x add op.x
+        int y = area.y add op.y
+        if [op.kind eq surfaces.op_fill] [ native.fill_alpha x, y, op.w, op.h, op.color, op.extra ]
+        if [op.kind eq surfaces.op_round] [ rounded [layout.rect x, y, op.w, op.h], op.extra, op.color ]
+        if [op.kind eq surfaces.op_line] [ native.line x, y, [area.x add op.w], [area.y add op.h], op.color ]
+        if [op.kind eq surfaces.op_text] [ native.text x, y, op.label, op.extra, op.color ]
+        if [op.kind eq surfaces.op_image] [ native.draw_image [surfaces.texture drawing], x, y, op.w, op.h ]
+        i = i add 1
+    ]
+    = 0
+]
+
+fn draw_element [int id, layout.Rect viewport, styles.Theme theme] int [
+    int kind = view.element_kind id
+    if [kind lt view.kind_panel] [ = 0 ]
+    layout.Rect area = view.bounds id
+    layout.Rect clip = scene.intersection [view.visible_bounds id], viewport
+    if [clip.w le 0 or clip.h le 0] [ = 0 ]
+    native.clip clip.x, clip.y, clip.w, clip.h
+    if [kind eq view.kind_panel] [
+        frame area, theme.radius, theme.border, theme.surface
+    ]
+    if [kind eq view.kind_heading] [
+        native.text area.x, area.y, [view.content id], 30, theme.foreground
+    ]
+    if [kind eq view.kind_text] [
+        native.text area.x, area.y, [view.content id], 16, theme.foreground
+    ]
+    if [kind eq view.kind_caption] [
+        native.text area.x, area.y, [view.content id], 14, theme.muted
+    ]
+    if [kind eq view.kind_number] [
+        native.text area.x, area.y, [view.content id], 34, theme.accent
+    ]
+    if [kind eq view.kind_tab] [
+        styles.Style style = styles.secondary theme
+        if [view.tab_selected id] [ style = styles.primary theme ]
+        draw_tab id, area, style, theme
+    ]
+    if [kind eq view.kind_surface] [ draw_surface id, area, clip ]
+    if [kind eq view.kind_button] [ draw_button id, area, theme ]
+    if [kind eq view.kind_input] [ draw_input id, area, theme ]
+    if [kind eq view.kind_textarea] [ draw_textarea id, area, theme ]
+    if [kind eq view.kind_slider] [ draw_slider id, area, theme ]
+    if [kind eq view.kind_checkbox or kind eq view.kind_switch] [ draw_toggle id, area, theme ]
+    = 0
+]
+
+pub fn sync_view [] int [
+    view.update_bindings []
+    int w = native.width []
+    int h = native.height []
+    if [w ne width or h ne height or view.layout_pending []] [
+        width = w
+        height = h
+        view.layout_view width, height
+    ]
+    int focused_input = view.focused []
+    int focused_kind = view.element_kind focused_input
+    if [focused_kind ne view.kind_input and focused_kind ne view.kind_textarea] [ focused_input = 0 ]
+    if [focused_input ne active_input] [
+        if [active_input ne 0] [ native.clear_composition [] ]
+        active_input = focused_input
+    ]
+    native.text_input [active_input ne 0]
+    = 0
+]
+
+fn draw_window [] int [
+    styles.Theme theme = view.theme []
+    layout.Rect viewport = layout.rect 0, 0, width, height
+    native.unclip []
+    native.clear theme.background
+    int id = view.first_element []
+    while [id ne 0] [
+        draw_element id, viewport, theme
+        id = view.next_element id
+    ]
+    id = view.first_scroll_view []
+    while [id ne 0] [
+        draw_scrollbar id, theme
+        id = view.next_scroll_view id
+    ]
+    native.unclip []
+    view.painted []
+    = 0
+]
+
+fn refresh [] int [
+    sync_view []
+    if [view.paint_pending []] [
+        draw_window []
+        if [native.present [] eq 0] [
+            set_error 'Could not present the window'
+            release_window []
+        ]
+    ]
+    = 0
+]
+
+pub fn show [] bool [
+    if [visible] [ = true ]
+    if [not title] [ = false ]
+    if [last_error] [
+        sys.free last_error
+        last_error = null
+    ]
+    if [not native.open title, width, height] [
+        set_error 'Could not open the window'
+        = false
+    ]
+    visible = true
+    if [minimum_width gt 0] [ native.minimum_size minimum_width, minimum_height ]
+    if [family] [ native.set_font family ]
+    view.invalidate []
+    refresh []
+    = visible
+]
+
+# Draw and present a complete frame on the main thread.
+pub fn render_frame [] bool [
+    if [not visible] [ = false ]
+    sync_view []
+    view.note_manual []
+    draw_window []
+    if [native.present [] eq 0] [
+        set_error 'Could not present the window'
+        release_window []
+        = false
+    ]
+    = true
+]
+
+# Writes the current rendered frame as a BMP. The app must already be shown.
+pub fn snapshot [str path] bool [
+    if [not visible or not path] [ = false ]
+    sync_view []
+    view.note_manual []
+    draw_window []
+    bool wrote = native.snapshot path
+    if [native.present [] eq 0] [
+        set_error 'Could not present the window'
+        release_window []
+        = false
+    ]
+    = wrote
+]
+
+fn key_down [] int [
+    int key = native.event_key []
+    bool repeated = native.event_repeat []
+    if [key eq native.key_page_up or key eq native.key_page_down] [
+        view.scroll_focused [key eq native.key_page_down]
+        = 0
+    ]
+    if [key eq native.key_tab] [
+        int modifiers = native.event_modifiers []
+        if [not repeated] [ view.focus_next [[modifiers band native.mod_shift] ne 0] ]
+        = 0
+    ]
+    if [key eq native.key_escape] [
+        if [editor.clear []] [
+            native.clear_composition []
+            view.invalidate []
+            = 0
+        ]
+        view.blur []
+        view.cancel_pointer []
+        = 0
+    ]
+    int focused = view.focused []
+    int focused_kind = view.element_kind focused
+    if [focused_kind eq view.kind_input or focused_kind eq view.kind_textarea] [
+        int modifiers = native.event_modifiers []
+        bool extend = [modifiers band native.mod_shift] ne 0
+        if [focused_kind eq view.kind_textarea and key eq native.key_return and not repeated] [
+            editor.commit '\n'
+            view.invalidate []
+            = 0
+        ]
+        if [focused_kind eq view.kind_textarea and [key eq native.key_up_arrow or key eq native.key_down_arrow]] [
+            move_textarea_vertical focused, [key eq native.key_down_arrow], extend
+            = 0
+        ]
+        if [focused_kind eq view.kind_textarea and [key eq native.key_home or key eq native.key_end]] [
+            move_textarea_edge focused, [key eq native.key_end], extend
+            = 0
+        ]
+        if [key eq native.key_left or key eq native.key_right] [
+            view.move_input [key eq native.key_left], false, extend
+        ]
+        if [key eq native.key_home or key eq native.key_end] [
+            view.move_input [key eq native.key_home], true, extend
+        ]
+        if [key eq native.key_backspace] [ view.erase_input [] ]
+        if [key eq native.key_delete] [ view.delete_input [] ]
+        = 0
+    ]
+    if [focused_kind eq view.kind_scroll and [key eq native.key_home or key eq native.key_end]] [
+        view.scroll_focused_edge [key eq native.key_end]
+        = 0
+    ]
+    if [focused_kind eq view.kind_scroll and [key eq native.key_up_arrow or key eq native.key_down_arrow]] [
+        view.scroll_focused_line [key eq native.key_down_arrow]
+        = 0
+    ]
+    if [not repeated and [key eq native.key_return or key eq native.key_space]] [ = view.activate [] ]
+    if [key eq native.key_left or key eq native.key_down_arrow] [ view.adjust false ]
+    if [key eq native.key_right or key eq native.key_up_arrow] [ view.adjust true ]
+    = 0
+]
+
+fn move_textarea_vertical [int id, bool down, bool extend] bool [
+    int binding = view.binding_id id
+    str text = state.get_text binding
+    int length = str.len text
+    int caret = editor.caret_offset []
+    int line_start = 0
+    int line_end = 0
+    int cursor = 0
+    while [cursor lt caret and cursor lt length] [
+        if [[str.at text, cursor] eq 10] [ line_start = cursor add 1 ]
+        cursor = cursor add 1
+    ]
+    line_end = line_start
+    while [line_end lt length and [str.at text, line_end] ne 10] [ line_end = line_end add 1 ]
+    if [down and line_end eq length] [ = false ]
+    if [not down and line_start eq 0] [ = false ]
+
+    int target_start = line_start
+    int target_end = line_end
+    if [down] [
+        target_start = line_end add 1
+        target_end = target_start
+        while [target_end lt length and [str.at text, target_end] ne 10] [ target_end = target_end add 1 ]
+    ] else [
+        target_end = line_start sub 1
+        target_start = target_end
+        while [target_start gt 0 and [str.at text, [target_start sub 1]] ne 10] [ target_start = target_start sub 1 ]
+    ]
+    str current_line = str.slice text, line_start, line_end
+    int wanted_x = native.text_caret current_line, 16, [caret sub line_start]
+    if [current_line] [ sys.free current_line ]
+    str target_line = str.slice text, target_start, target_end
+    int target = target_start
+    int best_distance = 2147483647
+    int candidate = 0
+    int target_length = str.len target_line
+    while [candidate le target_length] [
+        if [candidate eq target_length or [[str.at target_line, candidate] band 192] ne 128] [
+            int x = native.text_caret target_line, 16, candidate
+            int distance = x sub wanted_x
+            if [distance lt 0] [ distance = 0 sub distance ]
+            if [distance lt best_distance] [
+                best_distance = distance
+                target = target_start add candidate
+            ]
+        ]
+        candidate = candidate add 1
+    ]
+    if [target_line] [ sys.free target_line ]
+    int anchor = target
+    if [extend] [ anchor = editor.anchor_offset [] ]
+    bool changed = editor.set_selection anchor, target
+    if [changed] [ view.invalidate [] ]
+    = changed
+]
+
+fn move_textarea_edge [int id, bool to_end, bool extend] bool [
+    str text = state.get_text [view.binding_id id]
+    int length = str.len text
+    int caret = editor.caret_offset []
+    int start = caret
+    while [start gt 0] [
+        int previous = start sub 1
+        if [[str.at text, previous] eq 10] [ break ]
+        start = previous
+    ]
+    int end = caret
+    while [end lt length] [
+        if [[str.at text, end] eq 10] [ break ]
+        end = end add 1
+    ]
+    int target = start
+    if [to_end] [ target = end ]
+    int anchor = target
+    if [extend] [ anchor = editor.anchor_offset [] ]
+    bool changed = editor.set_selection anchor, target
+    if [changed] [ view.invalidate [] ]
+    = changed
+]
+
+fn dispatch [int kind] int [
+    if [kind eq native.redraw] [ view.invalidate [] ]
+    if [kind eq native.focus_lost] [
+        int held = view.pressing []
+        wheel.reset []
+        view.blur []
+        view.cancel_pointer []
+        if [is_surface held] [ = surface_action held, surface_release ]
+    ]
+    if [kind eq native.mouse_wheel] [
+        int over = view.element_at [native.event_x []], [native.event_y []]
+        if [is_surface over] [
+            pointer_wheel = 0
+            if [native.event_wheel_y [] gt 0.0] [ pointer_wheel = 1 ]
+            if [native.event_wheel_y [] lt 0.0] [ pointer_wheel = 0 sub 1 ]
+            = surface_action over, surface_wheel
+        ]
+        int target = view.scroll_target_at [native.event_x []], [native.event_y []]
+        int amount = wheel.consume target, [native.event_wheel_y []]
+        if [amount ne 0] [ view.scroll_at [native.event_x []], [native.event_y []], amount ]
+    ]
+    if [kind eq native.mouse_leave] [ wheel.reset []
+        view.pointer_leave [] ]
+    if [kind eq native.mouse_move] [
+        view.pointer_move [native.event_x []], [native.event_y []]
+        int dragged = view.pressing []
+        if [is_surface dragged] [ = surface_action dragged, surface_drag ]
+    ]
+    if [kind eq native.mouse_down and native.event_button [] ne 1] [
+        int target = view.element_at [native.event_x []], [native.event_y []]
+        if [is_surface target and view.pressing [] eq 0] [
+            pointer_button = native.event_button []
+            = surface_action target, surface_press
+        ]
+    ]
+    if [kind eq native.mouse_down and native.event_button [] eq 1] [
+        view.pointer_down [native.event_x []], [native.event_y []]
+        int target = view.pressing []
+        if [is_surface target] [
+            pointer_button = 1
+            = surface_action target, surface_press
+        ]
+    ]
+    if [kind eq native.mouse_up and native.event_button [] eq 1] [
+        int released = view.pressing []
+        if [is_surface released] [
+            view.pointer_up [native.event_x []], [native.event_y []]
+            = surface_action released, surface_release
+        ]
+        = view.pointer_up [native.event_x []], [native.event_y []]
+    ]
+    if [kind eq native.key_down] [ = key_down [] ]
+    if [kind eq native.text_editing] [
+        view.edit_input [native.event_text []], [native.event_edit_start []], [native.event_edit_length []]
+    ]
+    if [kind eq native.text_entered] [ view.append_input [native.event_text []] ]
+    = 0
+]
+
+# Process one native event. A negative result means the window remains open
+# and there is no button action. Optional adapters use this lifecycle.
+pub fn step [] int [
+    last_key_code = 0
+    last_key_modifiers = 0
+    pointer_event = 0
+    if [not visible] [ = 0 ]
+    animation.advance [SDL_GetTicks [] as int]
+    refresh []
+    if [not visible] [ = 0 ]
+    int delay = animation.next_delay [SDL_GetTicks [] as int]
+    if [delay ge 0] [
+        native.wait_ready delay
+        if [not native.wake_event []] [
+            set_error 'Could not schedule animation frame'
+            release_window []
+            = 0
+        ]
+    ]
+    int kind = native.wait []
+    if [kind eq native.key_down] [
+        last_key_code = native.event_key []
+        last_key_modifiers = native.event_modifiers []
+    ]
+    animation.advance [SDL_GetTicks [] as int]
+    if [kind eq 0 or kind eq native.quit] [
+        if [kind eq 0] [ set_error 'Could not wait for a window event' ]
+        release_window []
+        = 0
+    ]
+    state.begin_batch []
+    int action = dispatch kind
+    state.end_batch []
+    if [action ne 0] [ = action ]
+    = 0 sub 1
+]
+
+# Blocks until a button activates, the native window closes, or an error occurs.
+# A positive result is the handle returned by button. Zero ends the event loop.
+pub fn next_action [] int [
+    int result = step []
+    while [result lt 0] [ result = step [] ]
+    = result
+]
+
+pub fn run [] int [
+    if [not show []] [ = 1 ]
+    while [next_action [] ne 0] []
+    = [not str.eq [error []], ''] as int
+]

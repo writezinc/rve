@@ -1,0 +1,487 @@
+# Icons from SVG path data in a box of 24 by 24, drawn once for every size
+# they are used in. An icon is one or more parts separated by `|`. A part may
+# start with flags and a space: `f` filled, `s2.5` stroked with a round pen
+# 2.5 wide, `o40` at 40 percent.
+use './raster.zn' as raster
+
+link 'cairo'
+link 'm'
+
+extern fn cairo_image_surface_create [int format, int width, int height] ptr char
+extern fn cairo_surface_status [ptr char surface] int
+extern fn cairo_surface_destroy [ptr char surface] int
+extern fn cairo_surface_flush [ptr char surface] int
+extern fn cairo_image_surface_get_data [ptr char surface] ptr int
+extern fn cairo_image_surface_get_stride [ptr char surface] int
+extern fn cairo_create [ptr char surface] ptr char
+extern fn cairo_destroy [ptr char ctx] int
+extern fn cairo_save [ptr char ctx] int
+extern fn cairo_restore [ptr char ctx] int
+extern fn cairo_translate [ptr char ctx, float x, float y] int
+extern fn cairo_scale [ptr char ctx, float x, float y] int
+extern fn cairo_rotate [ptr char ctx, float angle] int
+extern fn cairo_move_to [ptr char ctx, float x, float y] int
+extern fn cairo_line_to [ptr char ctx, float x, float y] int
+extern fn cairo_curve_to [ptr char ctx, float x1, float y1, float x2, float y2, float x3, float y3] int
+extern fn cairo_arc [ptr char ctx, float x, float y, float radius, float from, float to] int
+extern fn cairo_arc_negative [ptr char ctx, float x, float y, float radius, float from, float to] int
+extern fn cairo_close_path [ptr char ctx] int
+extern fn cairo_new_path [ptr char ctx] int
+extern fn cairo_fill [ptr char ctx] int
+extern fn cairo_stroke [ptr char ctx] int
+extern fn cairo_set_line_width [ptr char ctx, float width] int
+extern fn cairo_set_line_cap [ptr char ctx, int kind] int
+extern fn cairo_set_line_join [ptr char ctx, int kind] int
+extern fn cairo_set_antialias [ptr char ctx, int kind] int
+extern fn cairo_set_source_rgba [ptr char ctx, float r, float g, float b, float a] int
+extern fn sqrt [float x] float
+extern fn sin [float x] float
+extern fn cos [float x] float
+extern fn atan2 [float y, float x] float
+
+float pi = 3.14159265358979
+
+pub struct Icon [
+    pub str data
+    int hash
+    # In 1/64 of a pixel and in 1/16 of a degree.
+    int size
+    int turn
+    # The drawn part, seen from the top left corner of the box.
+    pub int x
+    pub int y
+    pub int w
+    pub int h
+    pub ptr int mask
+    pub int id
+    int seen
+    int next
+]
+
+pub ptr Icon icons = null
+int room = 0
+int count = 0
+int open_slot = 0
+int buckets = 1024
+ptr int table = null
+int next_id = 1
+int now = 1
+int used = 0
+int most_icons = 1500
+
+str path = null
+int length = 0
+int at = 0
+
+fn letter [] int [
+    if [at ge length] [ = 0 ]
+    = str.at path, at
+]
+
+fn skip [] int [
+    while [at lt length] [
+        int c = str.at path, at
+        if [c ne 32 and c ne 44 and c ne 10 and c ne 9 and c ne 13] [ = 0 ]
+        at = at add 1
+    ]
+    = 0
+]
+
+fn digit [int c] bool [ = c ge 48 and c le 57 ]
+
+fn number_next [] bool [
+    skip []
+    int c = letter []
+    = [digit c] or c eq 45 or c eq 43 or c eq 46
+]
+
+fn number [] float [
+    skip []
+    float sign = 1.0
+    if [[letter []] eq 45] [
+        sign = 0.0 sub 1.0
+        at = at add 1
+    ] else [ if [[letter []] eq 43] [ at = at add 1 ] ]
+    float value = 0.0
+    while [digit [letter []]] [
+        value = value mul 10.0 add [[letter []] sub 48]
+        at = at add 1
+    ]
+    if [[letter []] eq 46] [
+        at = at add 1
+        float part = 0.1
+        while [digit [letter []]] [
+            value = value add [part mul [[letter []] sub 48]]
+            part = part mul 0.1
+            at = at add 1
+        ]
+    ]
+    if [[letter []] eq 101 or [letter []] eq 69] [
+        at = at add 1
+        bool shrink = [letter []] eq 45
+        if [shrink or [letter []] eq 43] [ at = at add 1 ]
+        int power = 0
+        while [digit [letter []]] [
+            if [power lt 100] [ power = power mul 10 add [letter []] sub 48 ]
+            at = at add 1
+        ]
+        while [power gt 0] [
+            if [shrink] [ value = value div 10.0 ]
+            else [ value = value mul 10.0 ]
+            power = power sub 1
+        ]
+    ]
+    = value mul sign
+]
+
+# The two flags of an arc may be written without a space after them.
+fn flag [] bool [
+    skip []
+    int c = letter []
+    at = at add 1
+    = c eq 49
+]
+
+fn arc [ptr char ctx, float x1, float y1, float rx, float ry, float turn, bool large, bool sweep, float x2, float y2] int [
+    if [rx lt 0.0] [ rx = 0.0 sub rx ]
+    if [ry lt 0.0] [ ry = 0.0 sub ry ]
+    if [x1 eq x2 and y1 eq y2] [ = 0 ]
+    if [rx lt 0.000001 or ry lt 0.000001] [ = cairo_line_to ctx, x2, y2 ]
+    float angle = turn mul pi div 180.0
+    float c = cos angle
+    float s = sin angle
+    float hx = [x1 sub x2] div 2.0
+    float hy = [y1 sub y2] div 2.0
+    float px = c mul hx add [s mul hy]
+    float py = c mul hy sub [s mul hx]
+    float over = px mul px div [rx mul rx] add [py mul py div [ry mul ry]]
+    if [over gt 1.0] [
+        rx = rx mul [sqrt over]
+        ry = ry mul [sqrt over]
+    ]
+    float a = rx mul rx mul ry mul ry
+    float b = rx mul rx mul py mul py add [ry mul ry mul px mul px]
+    float k = 0.0
+    if [a gt b] [ k = sqrt [[a sub b] div b] ]
+    if [large eq sweep] [ k = 0.0 sub k ]
+    float mx = k mul rx mul py div ry
+    float my = 0.0 sub [k mul ry mul px div rx]
+    float from = atan2 [[py sub my] div ry], [[px sub mx] div rx]
+    float to = atan2 [[0.0 sub py sub my] div ry], [[0.0 sub px sub mx] div rx]
+    cairo_save ctx
+    cairo_translate ctx, [c mul mx sub [s mul my] add [[x1 add x2] div 2.0]], [s mul mx add [c mul my] add [[y1 add y2] div 2.0]]
+    cairo_rotate ctx, angle
+    cairo_scale ctx, rx, ry
+    if [sweep] [ cairo_arc ctx, 0.0, 0.0, 1.0, from, to ]
+    else [ cairo_arc_negative ctx, 0.0, 0.0, 1.0, from, to ]
+    = cairo_restore ctx
+]
+
+# Read one part up to `|` into the path of ctx.
+fn trace [ptr char ctx] int [
+    float x = 0.0
+    float y = 0.0
+    float start_x = 0.0
+    float start_y = 0.0
+    # The last control point, for the curves that continue it.
+    float cx = 0.0
+    float cy = 0.0
+    int before = 0
+    int command = 0
+    cairo_new_path ctx
+    while [true] [
+        skip []
+        int c = letter []
+        if [c eq 0 or c eq 124] [ = 1 ]
+        if [not number_next []] [
+            command = c
+            at = at add 1
+        ] else [
+            # More points after a move are lines.
+            if [command eq 77] [ command = 76 ]
+            if [command eq 109] [ command = 108 ]
+            if [command eq 0 or command eq 90] [ = 0 ]
+        ]
+        float ox = 0.0
+        float oy = 0.0
+        int kind = command
+        if [kind ge 97] [
+            kind = kind sub 32
+            ox = x
+            oy = y
+        ]
+        bool known = false
+        if [kind eq 77] [
+            known = true
+            x = [number []] add ox
+            y = [number []] add oy
+            start_x = x
+            start_y = y
+            cairo_move_to ctx, x, y
+        ]
+        if [kind eq 76 or kind eq 72 or kind eq 86] [
+            known = true
+            if [kind ne 86] [ x = [number []] add ox ]
+            if [kind ne 72] [ y = [number []] add oy ]
+            cairo_line_to ctx, x, y
+        ]
+        if [kind eq 67 or kind eq 83] [
+            known = true
+            float x1 = x
+            float y1 = y
+            if [kind eq 67] [
+                x1 = [number []] add ox
+                y1 = [number []] add oy
+            ] else [
+                if [before eq 67 or before eq 83] [
+                    x1 = x mul 2.0 sub cx
+                    y1 = y mul 2.0 sub cy
+                ]
+            ]
+            cx = [number []] add ox
+            cy = [number []] add oy
+            x = [number []] add ox
+            y = [number []] add oy
+            cairo_curve_to ctx, x1, y1, cx, cy, x, y
+        ]
+        if [kind eq 81 or kind eq 84] [
+            known = true
+            if [kind eq 81] [
+                cx = [number []] add ox
+                cy = [number []] add oy
+            ] else [
+                if [before eq 81 or before eq 84] [
+                    cx = x mul 2.0 sub cx
+                    cy = y mul 2.0 sub cy
+                ] else [
+                    cx = x
+                    cy = y
+                ]
+            ]
+            float x3 = [number []] add ox
+            float y3 = [number []] add oy
+            cairo_curve_to ctx, [x add [[cx sub x] mul 2.0 div 3.0]], [y add [[cy sub y] mul 2.0 div 3.0]], [x3 add [[cx sub x3] mul 2.0 div 3.0]], [y3 add [[cy sub y3] mul 2.0 div 3.0]], x3, y3
+            x = x3
+            y = y3
+        ]
+        if [kind eq 65] [
+            known = true
+            float rx = number []
+            float ry = number []
+            float turn = number []
+            bool large = flag []
+            bool sweep = flag []
+            float x2 = [number []] add ox
+            float y2 = [number []] add oy
+            arc ctx, x, y, rx, ry, turn, large, sweep, x2, y2
+            x = x2
+            y = y2
+        ]
+        if [kind eq 90] [
+            known = true
+            command = 90
+            cairo_close_path ctx
+            x = start_x
+            y = start_y
+        ]
+        if [not known] [ = 0 ]
+        before = kind
+    ]
+    = 1
+]
+
+fn paint [ptr char ctx, str data] int [
+    path = data
+    length = str.len data
+    at = 0
+    while [at lt length] [
+        float pen = 0.0
+        float opacity = 1.0
+        skip []
+        # Only flags are written in f, s and o at the start, and a path
+        # starts with M or m.
+        bool flags = true
+        while [flags] [
+            int c = letter []
+            flags = false
+            if [c eq 102] [
+                at = at add 1
+                flags = true
+            ]
+            if [c eq 115] [
+                at = at add 1
+                pen = number []
+                flags = true
+            ]
+            if [c eq 111] [
+                at = at add 1
+                opacity = [number []] div 100.0
+                flags = true
+            ]
+            if [flags] [ skip [] ]
+        ]
+        trace ctx
+        cairo_set_source_rgba ctx, 1.0, 1.0, 1.0, opacity
+        if [pen gt 0.0] [
+            cairo_set_line_width ctx, pen
+            cairo_stroke ctx
+        ] else [ cairo_fill ctx ]
+        # After a mistake go on with the next part.
+        while [at lt length and [letter []] ne 124] [ at = at add 1 ]
+        at = at add 1
+    ]
+    = 0
+]
+
+fn drop [int i] int [
+    if [icons[i].data] [ sys.free icons[i].data ]
+    if [icons[i].mask] [ sys.free icons[i].mask ]
+    icons[i].data = null
+    icons[i].mask = null
+    icons[i].next = open_slot
+    open_slot = i
+    used = used sub 1
+    = 0
+]
+
+pub fn close [] int [
+    int i = 1
+    while [i lt count] [
+        if [icons[i].data] [ drop i ]
+        i = i add 1
+    ]
+    if [icons] [ sys.free icons ]
+    if [table] [ sys.free table ]
+    icons = null
+    table = null
+    room = 0
+    count = 0
+    open_slot = 0
+    used = 0
+    = 0
+]
+
+# The slot of an icon with its pixels, or zero.
+pub fn find [str data, float pixels, float degrees] int [
+    if [not data] [ = 0 ]
+    if [not [pixels gt 0.5]] [ = 0 ]
+    if [pixels gt 2000.0] [ pixels = 2000.0 ]
+    if [not table] [
+        table = sys.alloc buckets
+        if [not table] [ = 0 ]
+        int k = 0
+        while [k lt buckets] [
+            table[k] = 0
+            k = k add 1
+        ]
+    ]
+    int size = [pixels mul 64.0 add 0.5] as int
+    int turn = 0
+    if [degrees gt 0.0 or degrees lt 0.0] [
+        if [degrees gt 100000.0 or degrees lt [0.0 sub 100000.0]] [ degrees = 0.0 ]
+        turn = [[[degrees mul 16.0] as int] mod 5760 add 5760] mod 5760
+    ]
+    int n = str.len data
+    int h = size mul 31 add turn
+    int k = 0
+    while [k lt n] [
+        h = [h bxor [str.at data, k]] mul 16777619
+        k = k add 1
+    ]
+    h = h bxor [h shr 15]
+    int bucket = h band [buckets sub 1]
+    int i = table[bucket]
+    while [i ne 0] [
+        if [icons[i].hash eq h and icons[i].size eq size and icons[i].turn eq turn] [
+            if [str.eq icons[i].data, data] [
+                icons[i].seen = now
+                = i
+            ]
+        ]
+        i = icons[i].next
+    ]
+    str owned = str.slice data, 0, n
+    if [not owned] [ = 0 ]
+    i = open_slot
+    if [i ne 0] [ open_slot = icons[i].next ]
+    else [
+        if [count ge room] [
+            int bigger = room mul 2 add 256
+            ptr Icon moved = null
+            if [icons] [ moved = sys.realloc icons, bigger ]
+            else [ moved = sys.alloc bigger ]
+            if [not moved] [
+                sys.free owned
+                = 0
+            ]
+            icons = moved
+            room = bigger
+            if [count eq 0] [ count = 1 ]
+        ]
+        i = count
+        count = count add 1
+    ]
+    icons[i] = Icon [owned, h, size, turn, 0, 0, 0, 0, null, next_id, now, table[bucket]]
+    next_id = next_id add 1
+    table[bucket] = i
+    used = used add 1
+    rasterize i
+    = i
+]
+
+fn rasterize [int i] int [
+    float size = icons[i].size div 64.0
+    # Round pens reach over the box, and corners do when it is turned.
+    float pad = size mul 0.09 add 1.0
+    if [icons[i].turn ne 0] [ pad = size mul 0.3 add 1.0 ]
+    int more = [pad as int] add 1
+    int w = [size as int] add 1 add [more mul 2]
+    ptr char image = cairo_image_surface_create 0, w, w
+    if [[cairo_surface_status image] ne 0] [ = cairo_surface_destroy image ]
+    ptr char ctx = cairo_create image
+    cairo_set_antialias ctx, 6
+    cairo_set_line_cap ctx, 1
+    cairo_set_line_join ctx, 1
+    cairo_translate ctx, [more add [size div 2.0]], [more add [size div 2.0]]
+    if [icons[i].turn ne 0] [ cairo_rotate ctx, [icons[i].turn mul pi div 2880.0] ]
+    cairo_scale ctx, [size div 24.0], [size div 24.0]
+    cairo_translate ctx, [0.0 sub 12.0], [0.0 sub 12.0]
+    paint ctx, icons[i].data
+    cairo_destroy ctx
+    cairo_surface_flush image
+    ptr int from = cairo_image_surface_get_data image
+    ptr int to = sys.alloc [raster.cover_room [w mul w]]
+    if [from and to] [
+        raster.cover_bytes from, 0, to, 0, [w mul w]
+        icons[i].mask = to
+        icons[i].x = 0 sub more
+        icons[i].y = 0 sub more
+        icons[i].w = w
+        icons[i].h = w
+    ]
+    = cairo_surface_destroy image
+]
+
+pub fn sweep [] int [
+    now = now add 1
+    if [used le most_icons] [ = 0 ]
+    int age = 120
+    while [age ge 2 and used gt [most_icons div 2]] [
+        int i = 1
+        while [i lt count] [
+            if [icons[i].data and [now sub icons[i].seen] ge age] [
+                int bucket = icons[i].hash band [buckets sub 1]
+                if [table[bucket] eq i] [ table[bucket] = icons[i].next ]
+                else [
+                    int k = table[bucket]
+                    while [icons[k].next ne i] [ k = icons[k].next ]
+                    icons[k].next = icons[i].next
+                ]
+                drop i
+            ]
+            i = i add 1
+        ]
+        age = age div 3
+    ]
+    = 0
+]

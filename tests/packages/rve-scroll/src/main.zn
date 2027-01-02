@@ -1,0 +1,225 @@
+use 'rve' as ui
+use '../../../../src/platform.zn' as native
+use '../../../../src/view.zn' as view
+
+extern fn SDL_PushEvent [ptr int event] int
+extern fn SDL_GetWindowFromID [int id] ptr char
+extern fn SDL_SetWindowSize [ptr char window, int width, int height] int
+
+ptr int event = null
+int failures = 0
+
+fn expect [bool condition, str message] int [
+    if [not condition] [
+        io.print message
+        failures = failures add 1
+    ]
+    = 0
+]
+
+# Encode a positive whole-pixel coordinate as SDL's 32-bit float.
+fn pixels [int value] int [
+    if [value eq 0] [ = 0 ]
+    int mantissa = value
+    int exponent = 150
+    while [mantissa lt 8388608] [
+        mantissa = mantissa shl 1
+        exponent = exponent sub 1
+    ]
+    = [exponent shl 23] bor [mantissa band 8388607]
+]
+
+fn event_type [int kind] int [
+    int i = 0
+    while [i lt 32] [
+        event[i] = 0
+        i = i add 1
+    ]
+    event[0] = kind
+    event[4] = native.window_id []
+    = 0
+]
+
+fn submit [] int [
+    = expect [[SDL_PushEvent event] band 1 ne 0], 'SDL_PushEvent failed'
+]
+
+fn button_event [int kind, int x, int y] int [
+    event_type kind
+    event[6] = 1
+    event[7] = pixels x
+    event[8] = pixels y
+    = submit []
+]
+
+fn click [int x, int y] int [
+    button_event 1025, x, y
+    = button_event 1026, x, y
+]
+
+fn key [int code, int modifiers] int [
+    event_type 768
+    event[7] = code
+    event[8] = modifiers
+    = submit []
+]
+
+fn wheel [int x, int y, bool down] int [
+    event_type 1027
+    event[7] = pixels 1
+    if [down] [ event[7] = event[7] bor [1 shl 31] ]
+    event[9] = pixels x
+    event[10] = pixels y
+    = submit []
+]
+
+fn show [] bool [
+    if [ui.show []] [ = true ]
+    expect false, [ui.error []]
+    ui.close []
+    = false
+]
+
+fn clip_and_page [] int [
+    expect [ui.window 'Scroll viewport', 260, 300], 'could not create clipping fixture'
+    expect [ui.scroll 0 eq 0], 'scroll height must be positive'
+    int viewport = ui.scroll 80
+    int first = ui.button 'First'
+    int second = ui.button 'Second'
+    int third = ui.button 'Third'
+    ui.end []
+    ui.caption 'Outside viewport'
+    int checkpoint = ui.button 'Checkpoint'
+    ui.Style marker = ui.primary [ui.dark []]
+    marker.background = ui.rgb 240, 22, 45
+    marker.border = marker.background
+    marker.radius = 0
+    ui.set_button_style second, marker
+    ui.set_button_style third, marker
+    if [not show []] [ = 0 ]
+
+    ui.Rect region = ui.bounds viewport
+    ui.Rect full = ui.bounds second
+    ui.Rect visible = view.visible_bounds second
+    ui.Rect clipped = view.visible_bounds third
+    expect [region.h eq 80 and full.h eq 42], 'scroll viewport must keep child geometry'
+    expect [visible.h eq 26 and clipped.h eq 0], 'children must clip at the viewport edge'
+    str snapshot = process.env 'RVE_SCROLL_SNAPSHOT'
+    expect [ui.snapshot snapshot], 'could not capture scroll clipping pixels'
+
+    # The hidden third button's raw rectangle contains (40, 140), but the viewport does not.
+    click 40, 140
+    click 40, 160
+    expect [ui.next_action [] eq checkpoint], 'clipped area must not activate a child'
+    expect [view.focus_next false eq viewport], 'Tab from the last button must reach the overflow viewport'
+    key native.key_page_down, 0
+    click 40, 160
+    expect [ui.next_action [] eq checkpoint], 'PageDown event checkpoint'
+    expect [ui.scroll_offset viewport eq 70], 'PageDown must clamp to the end of the viewport'
+    visible = view.visible_bounds first
+    expect [visible.h eq 0], 'first button must be clipped after paging'
+    visible = view.visible_bounds third
+    expect [visible.h eq 42], 'paging must expose the last button'
+
+    expect [view.focus_next false eq viewport], 'overflow viewport must retain keyboard focusability'
+    key native.key_page_up, 0
+    click 40, 160
+    expect [ui.next_action [] eq checkpoint], 'PageUp event checkpoint'
+    expect [ui.scroll_offset viewport eq 0], 'PageUp must return the viewport to the top'
+    expect [not ui.scroll_by checkpoint, 100], 'scroll_by must reject non-scroll handles'
+
+    # This gap between the first and second buttons belongs to the viewport.
+    click 40, 72
+    key native.key_page_down, 0
+    click 40, 160
+    expect [ui.next_action [] eq checkpoint], 'blank viewport click checkpoint'
+    expect [ui.scroll_offset viewport eq 70], 'clicking blank viewport space must focus it'
+    ui.scroll_by viewport, [0 sub 70]
+
+    click 40, 72
+    key native.key_tab, 0
+    key native.key_tab, 0
+    key native.key_tab, 0
+    key native.key_return, 0
+    event_type 256
+    submit []
+    expect [ui.next_action [] eq third], 'Tab must reach hidden controls and reveal them before activation'
+    expect [ui.scroll_offset viewport eq 70], 'tabbing to the last control must scroll it into view'
+    expect [ui.next_action [] eq 0], 'tab and focus fixture must quit cleanly'
+    ui.close []
+    = 0
+]
+
+fn wheel_checkpoint [bool down] int [
+    wheel 40, 45, down
+    click 40, 175
+    = ui.next_action []
+]
+
+fn nested_wheel [] int [
+    expect [ui.window 'Nested scroll', 260, 320], 'could not create nested fixture'
+    int outer = ui.scroll 120
+    int inner = ui.scroll 70
+    ui.button 'One'
+    ui.button 'Two'
+    ui.button 'Three'
+    ui.end []
+    ui.caption 'Outer A'
+    ui.caption 'Outer B'
+    ui.caption 'Outer C'
+    ui.caption 'Outer D'
+    ui.end []
+    int checkpoint = ui.button 'Checkpoint'
+    if [not show []] [ = 0 ]
+
+    expect [wheel_checkpoint true eq checkpoint], 'first wheel checkpoint'
+    expect [ui.scroll_offset inner eq 40 and ui.scroll_offset outer eq 0], 'wheel must scroll the innermost region first'
+    expect [wheel_checkpoint true eq checkpoint], 'second wheel checkpoint'
+    expect [ui.scroll_offset inner eq 80 and ui.scroll_offset outer eq 0], 'inner region must reach its own limit'
+    expect [wheel_checkpoint true eq checkpoint], 'third wheel checkpoint'
+    expect [ui.scroll_offset inner eq 80 and ui.scroll_offset outer eq 40], 'wheel at the inner limit must bubble to its parent'
+    ui.Rect nested = view.visible_bounds inner
+    expect [nested.h eq 30], 'nested viewport must itself be clipped after outer scrolling'
+    expect [wheel_checkpoint false eq checkpoint], 'reverse wheel checkpoint'
+    expect [ui.scroll_offset inner eq 40 and ui.scroll_offset outer eq 40], 'reverse wheel must return to the inner region when it can scroll'
+    ui.close []
+    = 0
+]
+
+fn resize_clamps [] int [
+    expect [ui.window 'Resize scroll', 260, 150], 'could not create resize fixture'
+    int viewport = ui.scroll 180
+    int first = ui.button 'First'
+    ui.button 'Second'
+    int last = ui.button 'Last'
+    ui.end []
+    if [not show []] [ = 0 ]
+    ui.Rect bounds = ui.bounds viewport
+    expect [bounds.h eq 102], 'short window must constrain the scroll viewport'
+    expect [ui.scroll_by viewport, 1000 and ui.scroll_offset viewport eq 48], 'programmatic scrolling must clamp to content height'
+    click 40, 105
+    expect [ui.next_action [] eq last], 'last button must be clickable after scrolling'
+
+    ptr char window = SDL_GetWindowFromID [native.window_id []]
+    expect [SDL_SetWindowSize window, 260, 260 band 1 ne 0], 'SDL window resize failed'
+    click 40, 40
+    expect [ui.next_action [] eq first], 'resize must expose the first button'
+    bounds = ui.bounds viewport
+    expect [bounds.h eq 180 and ui.scroll_offset viewport eq 0], 'resize must clamp obsolete scroll offset'
+    expect [not ui.scroll_by viewport, 100], 'viewport with no overflow must stay at zero'
+    expect [view.focus_next true eq last], 'non-overflowing viewport must leave the tab order'
+    ui.close []
+    = 0
+]
+
+fn main [] int [
+    event = sys.alloc 32
+    if [not event] [ = 1 ]
+    clip_and_page []
+    nested_wheel []
+    resize_clamps []
+    sys.free event
+    if [failures ne 0] [ = 1 ]
+    io.print 'RVE scrolling integration passed'
+    = 0
+]

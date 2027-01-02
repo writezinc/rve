@@ -1,0 +1,177 @@
+# Custom drawing. A surface keeps a recorded list of drawing operations that
+# RVE replays on every frame, so applications never draw outside the event
+# loop. Coordinates are drawable pixels from the surface's top-left corner.
+use './platform.zn' as native
+
+pub int op_fill = 1
+pub int op_line = 2
+pub int op_text = 3
+pub int op_image = 4
+pub int op_round = 5
+
+pub struct Op [
+    pub int kind
+    pub int x
+    pub int y
+    pub int w
+    pub int h
+    pub int color
+    pub int extra
+    pub str label
+]
+
+struct Surface [
+    ptr Op ops
+    int count
+    int room
+    ptr char texture
+    int texture_w
+    int texture_h
+    int generation
+    ptr int pixels
+    int pixels_w
+    int pixels_h
+    bool stale
+]
+
+int max_surfaces = 16
+int max_ops = 65536
+ptr Surface surfaces = null
+int count = 0
+int current = 0
+
+fn valid [int index] bool [ = surfaces and index gt 0 and index le count ]
+
+# Returns a one-based index or zero.
+pub fn create [] int [
+    if [not surfaces] [
+        surfaces = sys.alloc [max_surfaces add 1]
+        if [not surfaces] [ = 0 ]
+    ]
+    if [count eq max_surfaces] [ = 0 ]
+    count = count add 1
+    surfaces[count] = Surface [null, 0, 0, null, 0, 0, 0, null, 0, 0, false]
+    = count
+]
+
+fn clear_ops [int index] int [
+    int i = 0
+    while [i lt surfaces[index].count] [
+        if [surfaces[index].ops[i].label] [ sys.free surfaces[index].ops[i].label ]
+        i = i add 1
+    ]
+    surfaces[index].count = 0
+    = 0
+]
+
+# Must run while the renderer that owns the textures is still open.
+pub fn release_textures [] int [
+    int i = 1
+    while [i le count] [
+        if [surfaces[i].texture] [ native.destroy_image surfaces[i].texture ]
+        surfaces[i].texture = null
+        surfaces[i].stale = true
+        i = i add 1
+    ]
+    = 0
+]
+
+pub fn reset [] int [
+    if [surfaces] [
+        int i = 1
+        while [i le count] [
+            clear_ops i
+            if [surfaces[i].ops] [ sys.free surfaces[i].ops ]
+            i = i add 1
+        ]
+        sys.free surfaces
+    ]
+    surfaces = null
+    count = 0
+    current = 0
+    = 0
+]
+
+pub fn begin [int index] bool [
+    if [not valid index] [ = false ]
+    clear_ops index
+    surfaces[index].pixels = null
+    current = index
+    = true
+]
+
+pub fn finish [] int [
+    int done = current
+    current = 0
+    = done
+]
+
+pub fn add [int kind, int x, int y, int w, int h, int color, int extra, str label] bool [
+    if [current eq 0] [ = false ]
+    int n = surfaces[current].count
+    if [n eq surfaces[current].room] [
+        int room = n mul 2
+        if [room eq 0] [ room = 64 ]
+        if [room gt max_ops] [ = false ]
+        ptr Op bigger = null
+        if [surfaces[current].ops] [ bigger = sys.realloc surfaces[current].ops, room ]
+        else [ bigger = sys.alloc room ]
+        if [not bigger] [ = false ]
+        surfaces[current].ops = bigger
+        surfaces[current].room = room
+    ]
+    str copy = null
+    if [label] [
+        copy = str.slice label, 0, [str.len label]
+        if [not copy] [ = false ]
+    ]
+    surfaces[current].ops[n] = Op [kind, x, y, w, h, color, extra, copy]
+    surfaces[current].count = n add 1
+    = true
+]
+
+# Pixels are 0xAARRGGBB rows without padding; alpha is ignored. They are
+# borrowed until the next begin on this surface. One image per surface.
+pub fn image [ptr int pixels, int pixels_w, int pixels_h, int x, int y, int w, int h] bool [
+    if [current eq 0 or not pixels or pixels_w le 0 or pixels_h le 0] [ = false ]
+    if [surfaces[current].pixels] [ = false ]
+    if [not add op_image, x, y, w, h, 0, 0, null] [ = false ]
+    surfaces[current].pixels = pixels
+    surfaces[current].pixels_w = pixels_w
+    surfaces[current].pixels_h = pixels_h
+    surfaces[current].stale = true
+    = true
+]
+
+pub fn op_count [int index] int [
+    if [not valid index] [ = 0 ]
+    = surfaces[index].count
+]
+
+pub fn op [int index, int i] Op [ = surfaces[index].ops[i] ]
+
+# Upload the recorded pixels when needed and return the texture to draw.
+pub fn texture [int index] ptr char [
+    if [not valid index] [ = null ]
+    if [not surfaces[index].pixels] [ = null ]
+    int w = surfaces[index].pixels_w
+    int h = surfaces[index].pixels_h
+    bool lost = surfaces[index].generation ne native.device_generation []
+    if [surfaces[index].texture and [lost or surfaces[index].texture_w ne w or surfaces[index].texture_h ne h]] [
+        native.destroy_image surfaces[index].texture
+        surfaces[index].texture = null
+    ]
+    if [not surfaces[index].texture] [
+        surfaces[index].texture = native.create_image w, h
+        if [not surfaces[index].texture] [ = null ]
+        surfaces[index].texture_w = w
+        surfaces[index].texture_h = h
+        surfaces[index].generation = native.device_generation []
+        surfaces[index].stale = true
+    ]
+    if [surfaces[index].stale] [
+        if [not native.update_image surfaces[index].texture, surfaces[index].pixels, w] [ = null ]
+        surfaces[index].stale = false
+    ]
+    = surfaces[index].texture
+]

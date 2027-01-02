@@ -1,0 +1,75 @@
+use '../src/layout.zn' as layout
+
+int failed = 0
+
+fn expect [bool valid, str message] int [
+    if [not valid] [
+        io.print message
+        failed = 1
+    ]
+    = 0
+]
+
+fn alignment [] int [
+    layout.Rect container = layout.rect [0 sub 30], 17, 101, 91
+    layout.Rect area = layout.align_rect container, 30, 17, layout.align_center, layout.align_end
+    expect [area.x eq 5 and area.y eq 91 and area.w eq 30 and area.h eq 17], 'center and trailing alignment'
+    area = layout.align_rect container, 200, [0 sub 1], layout.align_start, layout.align_stretch
+    expect [area.x eq container.x and area.y eq container.y and area.w eq container.w and area.h eq container.h], 'alignment clips preferred dimensions and fills a stretch axis'
+    container = layout.rect 2147483646, 0, 3, 3
+    area = layout.align_rect container, 0, 0, layout.align_end, layout.align_end
+    expect [area.x eq 2147483647 and area.y eq 3 and area.w eq 0 and area.h eq 0], 'trailing zero size and overflow-safe origin'
+    = 0
+]
+
+fn flexible [ptr layout.Track tracks, ptr int sizes] int [
+    int unlimited = 0 sub 1
+    tracks[0] = layout.fixed_track 20
+    tracks[1] = layout.flex_track 10, 30, 1
+    tracks[2] = layout.flex_track 5, unlimited, 2
+    expect [layout.resolve_flexible_tracks tracks, 3, 130, 5, sizes], 'valid constrained tracks'
+    expect [sizes[0] eq 20 and sizes[1] eq 30 and sizes[2] eq 70], 'capped track redistributes weighted growth'
+    layout.Rect bounds = layout.rect 0, 0, 130, 60
+    layout.Rect area = layout.row bounds, sizes, 3, 5, 2
+    expect [area.x eq 60 and area.w eq 70], 'track sizes feed existing spatial placement'
+
+    expect [layout.resolve_flexible_tracks tracks, 3, 40, 5, sizes], 'undersized layout'
+    expect [sizes[0] eq 20 and sizes[1] eq 10 and sizes[2] eq 0], 'minima are clipped in track order'
+    tracks[1] = layout.flex_track 10, 9, 1
+    expect [not layout.resolve_flexible_tracks tracks, 3, 40, 0, sizes], 'reject a maximum below its minimum'
+    expect [sizes[0] eq 20 and sizes[1] eq 10 and sizes[2] eq 0], 'invalid specs preserve output'
+
+    tracks[1] = layout.flex_track 3, 12, 1
+    tracks[2] = layout.flex_track 8, 9, 2
+    expect [layout.resolve_flexible_tracks tracks, 3, 100, 0, sizes], 'bounded flexible tracks'
+    expect [sizes[0] eq 20 and sizes[1] eq 12 and sizes[2] eq 9], 'capped tracks leave unused space'
+
+    tracks[0] = layout.flex_track 0, unlimited, 2147483647
+    tracks[1] = tracks[0]
+    tracks[2] = tracks[0]
+    expect [layout.resolve_flexible_tracks tracks, 3, 2147483647, 0, sizes], 'largest supported integer extent'
+    expect [sizes[0] eq 715827882 and sizes[1] eq 715827882 and sizes[2] eq 715827883], 'weighted rounding assigns every pixel'
+    expect [layout.resolve_flexible_tracks tracks, 3, 1, 2147483647, sizes], 'oversized gaps are handled within the extent'
+    expect [sizes[0] eq 0 and sizes[1] eq 0 and sizes[2] eq 0], 'oversized gaps cannot overflow'
+    = 0
+]
+
+fn main [] int [
+    ptr layout.Track tracks = sys.alloc 3
+    ptr int sizes = sys.alloc 3
+    if [not tracks or not sizes] [
+        if [tracks] [ sys.free tracks ]
+        if [sizes] [ sys.free sizes ]
+        = 1
+    ]
+    alignment []
+    flexible tracks, sizes
+    sizes[0] = 10
+    sizes[1] = 0 sub 1
+    sizes[2] = 0 sub 2
+    expect [layout.resolve_tracks sizes, 3, 40, 2, sizes], 'signed track resolver supports in-place output'
+    expect [sizes[0] eq 10 and sizes[1] eq 8 and sizes[2] eq 18], 'signed track placement keeps its previous sizing'
+    sys.free tracks
+    sys.free sizes
+    = failed
+]

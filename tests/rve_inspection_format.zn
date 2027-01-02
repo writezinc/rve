@@ -1,0 +1,23 @@
+use '../src/inspection_import.zn' as inspection
+
+fn main [int argc, ptr str argv] int [
+    if [argc ne 2] [ = 1 ]
+    str path = argv[1]
+    if [not io.write_text path, 'RVE-INSPECTION\t1\n'] [ = 2 ]
+    ptr inspection.Inspection old = inspection.open_inspection path
+    if [not old] [ = 3 ]
+    if [inspection.inspection_has_repaint old] [ = 4 ]
+    inspection.close_inspection old
+    if [not io.write_text path, 'RVE-INSPECTION\t2\n18\t36\n'] [ = 5 ]
+    ptr inspection.Inspection current = inspection.open_inspection path
+    if [not current] [ = 6 ]
+    if [not inspection.inspection_has_repaint current] [ = 7 ]
+    if [inspection.inspection_pending_repaint current ne 18] [ = 8 ]
+    if [inspection.inspection_last_repaint current ne 36] [ = 9 ]
+    inspection.close_inspection current
+    if [not io.write_text path, 'RVE-INSPECTION\t2\n64\t0\n'] [ = 10 ]
+    if [inspection.open_inspection path] [ = 11 ]
+    if [not io.write_text path, 'RVE-INSPECTION\t2\n1\t'] [ = 12 ]
+    if [inspection.open_inspection path] [ = 13 ]
+    = 0
+]

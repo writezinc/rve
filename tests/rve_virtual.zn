@@ -1,0 +1,145 @@
+use '../src/virtual.zn' as virtual
+use '../src/reactive.zn' as state
+
+fn contains [virtual.VisibleRange range, int row] bool [
+    = row ge range.first and row lt range.end
+]
+
+fn check_deltas [] bool [
+    int a = 0
+    while [a le 5] [
+        int b = a
+        while [b le 5] [
+            int c = 0
+            while [c le 5] [
+                int d = c
+                while [d le 5] [
+                    virtual.VisibleRange old = virtual.VisibleRange [a, b]
+                    virtual.VisibleRange new = virtual.VisibleRange [c, d]
+                    virtual.RangeDelta delta = virtual.virtual_range_delta old, new
+                    int i = 0
+                    while [i lt 5] [
+                        bool added = contains delta.added_before, i or contains delta.added_after, i
+                        bool removed = contains delta.removed_before, i or contains delta.removed_after, i
+                        if [added ne [[contains new, i] and not [contains old, i]]] [ = false ]
+                        if [removed ne [[contains old, i] and not [contains new, i]]] [ = false ]
+                        i = i add 1
+                    ]
+                    d = d add 1
+                ]
+                c = c add 1
+            ]
+            b = b add 1
+        ]
+        a = a add 1
+    ]
+    = true
+]
+
+fn main [] int [
+    if [not check_deltas []] [ = 40 ]
+    virtual.VisibleRange window = virtual.virtual_window 10, 4, 9
+    if [window.first ne 6 or window.end ne 10] [ = 50 ]
+    window = virtual.virtual_window 2, 4, [0 sub 1]
+    if [window.first ne 0 or window.end ne 2] [ = 51 ]
+    window = virtual.virtual_window 0, 4, 9
+    if [window.first ne 0 or window.end ne 0] [ = 52 ]
+    window = virtual.virtual_window 2147483647, 2, 2147483647
+    if [window.first ne 2147483645 or window.end ne 2147483647] [ = 53 ]
+    virtual.VisibleRange range = virtual.visible_rows 100, 20, 0, 40, 0
+    if [range.first ne 0 or range.end ne 2] [ = 1 ]
+    range = virtual.visible_rows 100, 20, 19, 2, 0
+    if [range.first ne 0 or range.end ne 2] [ = 2 ]
+    range = virtual.visible_rows 100, 20, 100, 40, 2
+    if [range.first ne 3 or range.end ne 9] [ = 3 ]
+    range = virtual.visible_rows 10, 20, 180, 100, 10
+    if [range.first ne 0 or range.end ne 10] [ = 4 ]
+    range = virtual.visible_rows 10, 20, 200, 40, 2
+    if [range.first ne 10 or range.end ne 10] [ = 5 ]
+    range = virtual.visible_rows 10, 0, 0, 40, 0
+    if [range.first ne 0 or range.end ne 0] [ = 6 ]
+    range = virtual.visible_rows 2147483647, 1, 2147483646, 10, 0
+    if [range.first ne 2147483646 or range.end ne 2147483647] [ = 7 ]
+    range = virtual.visible_rows 10, 20, [0 sub 2], 20, [0 sub 1]
+    if [range.first ne 0 or range.end ne 1] [ = 8 ]
+    range = virtual.visible_rows 2147483647, 2, 2147483640, 100, 0
+    if [range.first ne 1073741820 or range.end ne 1073741870] [ = 9 ]
+    range = virtual.VisibleRange [5, 8]
+    if [virtual.visible_slot_row range, 4, 1 ne 5] [ = 10 ]
+    if [virtual.visible_slot_row range, 4, 2 ne 6] [ = 11 ]
+    if [virtual.visible_slot_row range, 4, 0 ne [0 sub 1]] [ = 12 ]
+    range = virtual.VisibleRange [6, 9]
+    if [virtual.visible_slot_row range, 4, 2 ne 6] [ = 13 ]
+    if [virtual.visible_slot_row range, 4, 0 ne 8] [ = 14 ]
+    if [virtual.visible_slot_row range, 2, 0 ne [0 sub 1]] [ = 15 ]
+    virtual.RangeDelta delta = virtual.virtual_range_delta [virtual.VisibleRange [5, 10]], [virtual.VisibleRange [7, 12]]
+    if [not delta.valid or delta.added_after.first ne 10 or delta.added_after.end ne 12] [ = 34 ]
+    if [delta.removed_before.first ne 5 or delta.removed_before.end ne 7] [ = 35 ]
+    delta = virtual.virtual_range_delta [virtual.VisibleRange [5, 10]], [virtual.VisibleRange [6, 8]]
+    if [delta.removed_before.first ne 5 or delta.removed_before.end ne 6 or delta.removed_after.first ne 8 or delta.removed_after.end ne 10] [ = 36 ]
+    delta = virtual.virtual_range_delta [virtual.VisibleRange [5, 10]], [virtual.VisibleRange [20, 21]]
+    if [delta.added_before.first ne 20 or delta.added_before.end ne 21 or delta.removed_before.first ne 5 or delta.removed_before.end ne 10] [ = 37 ]
+    delta = virtual.virtual_range_delta [virtual.VisibleRange [0, 0]], [virtual.VisibleRange [0, 0]]
+    if [not delta.valid or delta.added_before.end ne 0 or delta.removed_before.end ne 0] [ = 38 ]
+    delta = virtual.virtual_range_delta [virtual.VisibleRange [5, 4]], [virtual.VisibleRange [0, 1]]
+    if [delta.valid] [ = 39 ]
+    ptr int bindings = sys.alloc 3
+    ptr str values = sys.alloc 2
+    if [not bindings or not values] [ = 16 ]
+    bindings[0] = state.state_text 'old'
+    bindings[1] = state.state_text 'old'
+    bindings[2] = state.state_text 'old'
+    values[0] = 'first'
+    values[1] = 'second'
+    if [not virtual.update_virtual_text bindings, 3, values, 2] [ = 17 ]
+    if [not str.eq [state.get_text bindings[0]], 'first'] [ = 18 ]
+    if [not str.eq [state.get_text bindings[1]], 'second'] [ = 19 ]
+    if [not str.eq [state.get_text bindings[2]], ''] [ = 20 ]
+    int revision = state.version bindings[0]
+    if [not virtual.update_virtual_text bindings, 3, values, 2] [ = 21 ]
+    if [state.version bindings[0] ne revision] [ = 22 ]
+    values[0] = state.get_text bindings[1]
+    values[1] = state.get_text bindings[0]
+    if [not virtual.update_virtual_text bindings, 3, values, 2] [ = 47 ]
+    if [not str.eq [state.get_text bindings[0]], 'second'] [ = 48 ]
+    if [not str.eq [state.get_text bindings[1]], 'first'] [ = 49 ]
+    bindings[2] = bindings[0]
+    values[0] = 'changed'
+    if [virtual.update_virtual_text bindings, 3, values, 2] [ = 23 ]
+    if [not str.eq [state.get_text bindings[0]], 'second'] [ = 24 ]
+    bindings[2] = state.state_text 'unused'
+    ptr str rows = sys.alloc 4
+    if [not rows] [ = 25 ]
+    rows[0] = 'a'
+    rows[1] = 'b'
+    rows[2] = 'c'
+    rows[3] = 'd'
+    if [not virtual.update_virtual_text_rows bindings, 3, rows, 4, 2] [ = 26 ]
+    if [not str.eq [state.get_text bindings[0]], 'c'] [ = 27 ]
+    if [not str.eq [state.get_text bindings[1]], 'd'] [ = 28 ]
+    if [not str.eq [state.get_text bindings[2]], ''] [ = 29 ]
+    if [virtual.update_virtual_text_rows bindings, 3, rows, 4, 5] [ = 30 ]
+    if [not str.eq [state.get_text bindings[0]], 'c'] [ = 31 ]
+    if [not virtual.update_virtual_text_rows bindings, 3, null, 0, 0] [ = 32 ]
+    if [not str.eq [state.get_text bindings[0]], ''] [ = 33 ]
+    sys.free rows
+    sys.free values
+    sys.free bindings
+    state.reset []
+    ptr int large = sys.alloc 1024
+    if [not large] [ = 41 ]
+    int i = 0
+    while [i lt 1024] [
+        large[i] = state.state_text 'old'
+        if [large[i] eq 0] [ = 42 ]
+        i = i add 1
+    ]
+    if [not virtual.update_virtual_text large, 1024, null, 0] [ = 43 ]
+    if [not str.eq [state.get_text large[1023]], ''] [ = 44 ]
+    large[1023] = large[0]
+    if [virtual.update_virtual_text large, 1024, null, 0] [ = 45 ]
+    state.reset []
+    if [virtual.update_virtual_text large, 1024, null, 0] [ = 46 ]
+    sys.free large
+    = 0
+]

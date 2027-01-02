@@ -1,0 +1,70 @@
+use 'rve' as ui
+use '../../../../src/view.zn' as view
+use '../../../../src/platform.zn' as native
+
+extern fn SDL_PushEvent [ptr int event] int
+extern fn puts [str text] int
+
+int failures = 0
+
+fn expect [bool ok, str message] int [
+    if [not ok] [
+        puts message
+        failures = failures add 1
+    ]
+    = 0
+]
+
+fn send_key [int key] int [
+    ptr int event = sys.alloc 32
+    if [not event] [ = expect false, 'event allocation failed' ]
+    int i = 0
+    while [i lt 32] [
+        event[i] = 0
+        i = i add 1
+    ]
+    event[0] = 768
+    event[4] = native.window_id []
+    event[7] = key
+    expect [[SDL_PushEvent event] band 1 ne 0], 'SDL event failed'
+    sys.free event
+    = 0
+]
+
+fn main [] int [
+    expect [ui.window 'Controls', 320, 240], 'window initialization failed'
+    int first = ui.state_int 0
+    int second = ui.state_int 2
+    int derived = ui.derive_add first, second
+    expect [ui.checkbox 'Invalid', derived eq 0], 'derived state must be rejected'
+    int box = ui.checkbox 'Notify', first
+    int toggle = ui.switch 'Sound', second
+    int button = ui.button 'Continue'
+    expect [box ne 0 and toggle ne 0], 'control creation failed'
+    if [not ui.show []] [
+        puts [ui.error []]
+        ui.close []
+        = 1
+    ]
+    expect [not ui.checked box and ui.checked toggle], 'initial checked state'
+    expect [view.focus_next false eq box], 'checkbox keyboard focus'
+    send_key native.key_space
+    expect [ui.next_action [] eq box], 'Space must activate checkbox'
+    expect [ui.get_int first eq 1 and ui.checked box], 'checkbox state should update'
+    expect [view.focus_next false eq toggle], 'switch keyboard focus'
+    send_key native.key_return
+    expect [ui.next_action [] eq toggle], 'Enter must activate switch'
+    expect [ui.get_int second eq 0 and not ui.checked toggle], 'switch state should update'
+    ui.Rect area = ui.bounds box
+    view.pointer_down [area.x add 3], [area.y add 3]
+    expect [view.pointer_up [area.x add 3], [area.y add 3] eq box], 'pointer should activate checkbox'
+    expect [ui.get_int first eq 0], 'pointer must toggle checkbox'
+    view.pointer_down [area.x add 3], [area.y add 3]
+    expect [view.pointer_up [area.x add area.w add 2], [area.y add 3] eq 0], 'release outside must cancel'
+    expect [ui.get_int first eq 0], 'canceled pointer must not toggle'
+    expect [view.focus_element button and view.activate [] eq button], 'ordinary button activation'
+    ui.close []
+    if [failures gt 0] [ = 1 ]
+    puts 'RVE controls passed'
+    = 0
+]

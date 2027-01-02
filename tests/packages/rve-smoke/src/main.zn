@@ -1,0 +1,263 @@
+use 'rve' as ui
+use '../../../../src/editor.zn' as editor
+use '../../../../src/layout.zn' as layout
+use '../../../../src/platform.zn' as platform
+use '../../../../src/view.zn' as view
+
+extern fn SDL_PushEvent [ptr int event] int
+extern fn SDL_GetWindowFromID [int id] ptr char
+extern fn SDL_SetWindowSize [ptr char window, int w, int h] int
+extern fn puts [str message] int
+
+struct TestTextEvent [
+    int kind
+    int reserved
+    int stamp_upper
+    int stamp_lower
+    int window_id
+    int padding
+    str text
+    int edit_start
+    int edit_length
+]
+
+int failed = 0
+# Allocated once by main. SDL copies each submitted event into its queue.
+ptr int event = null
+
+fn expect [bool condition, str message] int [
+    if [not condition] [
+        puts message
+        failed = failed add 1
+    ]
+    = 0
+]
+
+fn event_type [int kind] int [
+    int i = 0
+    while [i lt 32] [
+        event[i] = 0
+        i = i add 1
+    ]
+    event[0] = kind
+    event[4] = platform.window_id []
+    = 0
+]
+
+fn push [] int [
+    = expect [[SDL_PushEvent event] band 1 ne 0], 'SDL_PushEvent failed'
+]
+
+fn key [int code, int modifiers] int [
+    event_type 768
+    event[7] = code
+    event[8] = modifiers
+    = push []
+]
+
+fn text_event [str content] int [
+    event_type 771
+    ptr TestTextEvent text = event as ptr TestTextEvent
+    text.text = content
+    = push []
+]
+
+fn composition_event [str content, int start, int length] int [
+    event_type 770
+    ptr TestTextEvent text = event as ptr TestTextEvent
+    text.text = content
+    text.edit_start = start
+    text.edit_length = length
+    = push []
+]
+
+fn click [int kind, int x_bits, int y_bits] int [
+    event_type kind
+    event[6] = 1
+    event[7] = x_bits
+    event[8] = y_bits
+    = push []
+]
+
+fn graph [] int [
+    int a = ui.state_int 10
+    int b = ui.state_int 2
+    int product = ui.derive_mul a, b
+    int sum = ui.derive_add product, b
+    int unchanged = ui.derive_sub a, a
+    expect [ui.get_int sum eq 22], 'initial derived value'
+    int v = ui.version sum
+    int unchanged_v = ui.version unchanged
+    ui.begin_batch []
+    ui.set_int a, 13
+    ui.begin_batch []
+    ui.set_int b, 4
+    ui.end_batch []
+    expect [ui.get_int sum eq 22], 'inner batch must not flush derived nodes'
+    ui.end_batch []
+    expect [ui.get_int sum eq 56 and ui.version sum eq v add 1], 'outer batch flushes in dependency order'
+    expect [ui.version unchanged eq unchanged_v], 'unchanged derived value must keep its version'
+    expect [not ui.set_int product, 0], 'derived value must be read-only'
+    ui.close []
+    expect [ui.version product eq 0], 'closed graph invalidates handles'
+    = 0
+]
+
+fn spatial_layout [] int [
+    expect [ui.window 'Layout', 400, 300], 'could not create layout app'
+    ptr int columns = sys.alloc 3
+    ptr int rows = sys.alloc 2
+    if [not columns or not rows] [
+        if [columns] [ sys.free columns ]
+        if [rows] [ sys.free rows ]
+        ui.close []
+        = expect false, 'could not allocate grid specs'
+    ]
+    columns[0] = 80
+    columns[1] = 0 sub 1
+    columns[2] = 0 sub 2
+    rows[0] = 40
+    rows[1] = 0 sub 1
+    expect [ui.grid columns, 3, rows, 2, 120 ne 0], 'could not create grid'
+    sys.free columns
+    sys.free rows
+    int first = ui.cell 0, 0, 1, 2
+    ui.text 'Sidebar'
+    ui.end []
+    expect [ui.cell 0, 1, 2, 1 eq 0], 'overlapping spatial cells must be rejected'
+    int second = ui.cell 1, 1, 2, 1
+    ui.text 'Detail'
+    ui.end []
+    ui.end []
+    ui.row []
+    int leading = ui.button 'Leading'
+    int trailing = ui.button 'Trailing'
+    ui.end []
+    expect [not ui.end []], 'root container must remain open'
+    view.layout_view 400, 300
+    ui.Rect a = ui.bounds first
+    ui.Rect b = ui.bounds second
+    expect [a.x eq 24 and a.y eq 24 and a.w eq 80 and a.h eq 120], 'grid spanning sidebar geometry'
+    expect [b.x eq 116 and b.y eq 76 and b.w eq 260 and b.h eq 68], 'fractional grid span geometry'
+    a = ui.bounds leading
+    b = ui.bounds trailing
+    expect [a.x eq 24 and b.x eq 206 and a.w eq 170 and b.w eq 170], 'row button bounds'
+    expect [layout.contains b, 375, b.y and not layout.contains b, 376, b.y], 'exclusive right hit boundary'
+
+    ui.close []
+    expect [ui.window 'Narrow', 60, 200], 'could not reopen layout app'
+    int value = ui.state_int 3
+    ui.slider value, 1, 10
+    view.layout_view 60, 200
+    expect [view.focus_next false eq 0], 'an undrawable slider must stay out of the tab order'
+    view.pointer_down 26, 30
+    expect [ui.get_int value eq 3], 'an undrawable slider must ignore pointer events'
+    ui.close []
+    a = ui.bounds leading
+    expect [a.w eq 0], 'closed view must invalidate element handles'
+    = 0
+]
+
+fn edit_text [] int [
+    int name = ui.state_text 'Ө🙂т'
+    editor.attach name
+    editor.move true, true, false
+    editor.move false, false, true
+    editor.move false, false, true
+    editor.preedit '漢字', 1, 1
+    str preedit = editor.display [ui.get_text name]
+    expect [str.eq preedit, '漢字т'], 'preedit display replaces the selection'
+    if [preedit] [ sys.free preedit ]
+    editor.Range range = editor.composition_range []
+    expect [range.start eq 3 and range.end eq 6], 'IME code-point offsets convert to byte offsets'
+    expect [str.eq [ui.get_text name], 'Ө🙂т'], 'preedit must leave committed state untouched'
+    editor.commit '中'
+    expect [str.eq [ui.get_text name], '中т'], 'commit replaces the selected UTF-8 range'
+    editor.erase false
+    expect [str.eq [ui.get_text name], '中'], 'Delete removes the code point after the caret'
+    ui.close []
+    = 0
+]
+
+fn native_ui [] int [
+    expect [ui.window 'RVE smoke', 320, 260], 'could not create native app'
+    int quantity = ui.state_int 1
+    int price = ui.state_int 1500
+    int total = ui.derive_mul quantity, price
+    int project = ui.state_text ''
+    ui.slider quantity, 1, 10
+    int input = ui.input project, 'Project name'
+    int number = ui.number total
+    int button = ui.button 'Apply'
+    expect [ui.slider total, 1, 10 eq 0], 'slider must reject derived bindings'
+    if [not ui.show []] [
+        puts [ui.error []]
+        ui.close []
+        = expect false, 'could not show native app'
+    ]
+    expect [str.eq [view.content number], '1500'], 'initial derived caption'
+
+    key platform.key_tab, 0
+    key platform.key_right, 0
+    key platform.key_tab, 0
+    composition_event 'Төс', 1, 1
+    text_event 'Төсөл🙂'
+    key platform.key_backspace, 0
+    key platform.key_tab, 0
+    key platform.key_return, 0
+    expect [ui.next_action [] eq button], 'keyboard activation'
+    expect [str.eq [ui.get_text project], 'Төсөл'], 'UTF-8 commit and backspace'
+    expect [ui.get_int total eq 3000], 'slider must update derived binding'
+    expect [str.eq [view.content number], '3000'], 'derived caption must repaint'
+    expect [ui.focused [] eq button], 'initial tab order'
+
+    event_type 768
+    event[7] = platform.key_return
+    event[9] = 256
+    push []
+    key platform.key_tab, platform.mod_shift
+    event_type 768
+    event[7] = platform.key_tab
+    event[8] = platform.mod_shift
+    event[9] = 256
+    push []
+    key platform.key_backspace, 0
+    key platform.key_tab, 0
+    key platform.key_space, 0
+    expect [ui.next_action [] eq button], 'keyboard Space activation'
+    expect [str.eq [ui.get_text project], 'Төсө'], 'reverse tab must return to the input'
+
+    # Coordinates 32, 200 are inside Apply in the original 320x260 layout.
+    click 1025, 1107296256, 1128792064
+    click 1026, 1134559232, 1128792064
+    click 1025, 1107296256, 1128792064
+    click 1026, 1107296256, 1128792064
+    expect [ui.next_action [] eq button], 'pointer click with prior release outside'
+
+    ptr char window = SDL_GetWindowFromID [platform.window_id []]
+    expect [SDL_SetWindowSize window, 540, 340 band 1 ne 0], 'native resize request'
+    key platform.key_return, 0
+    expect [ui.next_action [] eq button], 'button identity survives native resize'
+    ui.Rect resized = ui.bounds input
+    expect [resized.w eq 492], 'resize must recompute retained layout'
+
+    event_type 256
+    push []
+    expect [ui.next_action [] eq 0 and str.eq [ui.error []], ''], 'clean native quit'
+    ui.close []
+    ui.close []
+    = 0
+]
+
+fn main [] int [
+    event = sys.alloc 32
+    if [not event] [ = 1 ]
+    graph []
+    spatial_layout []
+    edit_text []
+    native_ui []
+    sys.free event
+    if [failed ne 0] [ = 1 ]
+    puts 'RVE package smoke passed'
+    = 0
+]

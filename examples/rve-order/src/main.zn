@@ -1,0 +1,143 @@
+use 'rve' as ui
+
+# The native event loop retains the views and updates their bindings.
+fn main [] int [
+    if [not ui.window 'RVE · Order estimate', 700, 410] [ = 1 ]
+    ui.minimum_size 540, 405
+    ui.font 'Sans'
+    ui.Theme palette = ui.light []
+    palette = light_colors palette
+    ui.set_theme palette
+
+    int quantity = ui.state_int 1
+    int unit_price = ui.state_int 1500
+    int total = ui.derive_mul unit_price, quantity
+    int project = ui.state_text ''
+
+    int title = ui.heading 'Order estimate'
+    ui.set_source_location title, 'examples/rve-order/src/main.zn'
+    ui.text 'Adjust the quantity to see your total.'
+    ptr int columns = sys.alloc 2
+    ptr int rows = sys.alloc 1
+    if [not columns or not rows] [
+        if [columns] [ sys.free columns ]
+        if [rows] [ sys.free rows ]
+        ui.close []
+        = 1
+    ]
+    columns[0] = 0 sub 3
+    columns[1] = 0 sub 2
+    rows[0] = 0 sub 1
+    int grid = ui.grid columns, 2, rows, 1, 217
+    sys.free columns
+    sys.free rows
+    if [grid eq 0] [
+        ui.close []
+        = 1
+    ]
+
+    ui.cell 0, 0, 1, 1
+    ui.caption 'Project name'
+    int project_input = ui.input project, 'Enter a project name'
+    ui.set_accessible_name project_input, 'Project name'
+    ui.set_source_location project_input, 'examples/rve-order/src/main.zn'
+    ui.caption 'Quantity'
+    int quantity_slider = ui.slider quantity, 1, 10
+    ui.set_accessible_name quantity_slider, 'Quantity'
+    ui.number quantity
+    ui.end []
+
+    ui.cell 1, 0, 1, 1
+    ui.panel []
+    ui.caption 'Unit price'
+    ui.text '1,500 ₮ per item'
+    ui.caption 'Total (₮)'
+    ui.number total
+    ui.end []
+    ui.end []
+    ui.end []
+
+    ui.row []
+    int reset = ui.button 'Reset estimate'
+    int toggle = ui.button 'Switch theme'
+    ui.set_button_style toggle, [ui.secondary palette]
+    ui.end []
+
+    if [not ui.show []] [
+        io.print [ui.error []]
+        ui.close []
+        = 1
+    ]
+
+    str inspect_path = process.env 'RVE_INSPECT_PATH'
+    if [inspect_path and not str.eq inspect_path, ''] [
+        if [not ui.inspect_write inspect_path] [
+            ui.close []
+            = 1
+        ]
+    ]
+
+    str structured_path = process.env 'RVE_INSPECT_SNAPSHOT'
+    if [structured_path and not str.eq structured_path, ''] [
+        if [not ui.export_inspection structured_path] [
+            ui.close []
+            = 1
+        ]
+    ]
+
+    # An optional capture makes the example usable in a display-free smoke run.
+    str snapshot = process.env 'RVE_ORDER_SNAPSHOT'
+    if [snapshot and not str.eq snapshot, ''] [
+        bool wrote = ui.snapshot snapshot
+        ui.close []
+        = [not wrote] as int
+    ]
+
+    bool light = true
+    int action = ui.next_action []
+    while [action ne 0] [
+        if [action eq reset] [
+            ui.begin_batch []
+            ui.set_int quantity, 1
+            ui.set_text project, ''
+            ui.end_batch []
+        ]
+        if [action eq toggle] [
+            light = not light
+            if [light] [
+                palette = light_colors [ui.light []]
+            ] else [
+                palette = dark_colors [ui.dark []]
+            ]
+            ui.set_theme palette
+            ui.set_button_style toggle, [ui.secondary palette]
+        ]
+        action = ui.next_action []
+    ]
+    bool failed = not str.eq [ui.error []], ''
+    if [failed] [ io.print [ui.error []] ]
+    ui.close []
+    = failed as int
+]
+
+fn light_colors [ui.Theme palette] ui.Theme [
+    palette.background = ui.rgb 245, 247, 246
+    palette.surface = ui.rgb 255, 255, 255
+    palette.foreground = ui.rgb 22, 40, 36
+    palette.muted = ui.rgb 74, 95, 87
+    palette.accent = ui.rgb 12, 103, 77
+    palette.accent_text = ui.rgb 255, 255, 255
+    palette.border = ui.rgb 155, 174, 165
+    = palette
+]
+
+fn dark_colors [ui.Theme palette] ui.Theme [
+    palette.background = ui.rgb 20, 29, 26
+    palette.surface = ui.rgb 29, 43, 38
+    palette.foreground = ui.rgb 237, 247, 240
+    palette.muted = ui.rgb 158, 183, 170
+    palette.accent = ui.rgb 121, 216, 174
+    palette.accent_text = ui.rgb 19, 43, 34
+    palette.border = ui.rgb 89, 119, 105
+    = palette
+]

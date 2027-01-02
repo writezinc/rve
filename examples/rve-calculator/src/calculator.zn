@@ -1,0 +1,270 @@
+# Small bounded expression evaluator. Input is borrowed during evaluate.
+str source = ''
+str failure = ''
+int position = 0
+int length = 0
+int depth = 0
+float answer = 0.0
+float previous_answer = 0.0
+bool has_previous_answer = false
+
+fn peek [] int [
+    if [position ge length] [ = 0 ]
+    = str.at source, position
+]
+
+fn spaces [] int [
+    while [position lt length] [
+        int ch = peek []
+        if [ch ne 32 and ch ne 9] [ break ]
+        position = position add 1
+    ]
+    = 0
+]
+
+fn bounded [float value] float [
+    if [value gt 1000000000000.0 or value lt [0.0 sub 1000000000000.0]] [ failure = 'Result too large' ]
+    = value
+]
+
+fn number [] float [
+    spaces []
+    int digits = 0
+    float value = 0.0
+    while [peek [] ge 48 and peek [] le 57] [
+        value = value mul 10.0 add [[peek [] sub 48] as float]
+        position = position add 1
+        digits = digits add 1
+        bounded value
+    ]
+    if [peek [] eq 46] [
+        position = position add 1
+        float place = 0.1
+        while [peek [] ge 48 and peek [] le 57] [
+            value = value add [[[peek [] sub 48] as float] mul place]
+            place = place div 10.0
+            position = position add 1
+            digits = digits add 1
+        ]
+    ]
+    if [digits eq 0] [ failure = 'Expected a number'
+        = 0.0 ]
+    if [peek [] eq 101 or peek [] eq 69] [
+        position = position add 1
+        bool negative = false
+        if [peek [] eq 43 or peek [] eq 45] [
+            negative = peek [] eq 45
+            position = position add 1
+        ]
+        int exponent = 0
+        int exponent_digits = 0
+        while [peek [] ge 48 and peek [] le 57] [
+            if [exponent gt 30 or exponent eq 30 and peek [] sub 48 gt 8] [
+                failure = 'Exponent out of range'
+                = 0.0
+            ]
+            exponent = exponent mul 10 add [peek [] sub 48]
+            position = position add 1
+            exponent_digits = exponent_digits add 1
+        ]
+        if [exponent_digits eq 0] [ failure = 'Expected an exponent'
+            = 0.0 ]
+        while [exponent gt 0] [
+            if [negative] [ value = value div 10.0 ] else [ value = value mul 10.0 ]
+            if [not negative] [
+                bounded value
+                if [str.len failure gt 0] [ = 0.0 ]
+            ]
+            exponent = exponent sub 1
+        ]
+    ]
+    = value
+]
+
+fn primary [] float [
+    spaces []
+    int ch = peek []
+    if [ch eq 115 and position add 3 lt length] [
+        if [str.at source, [position add 1] eq 113 and str.at source, [position add 2] eq 114 and str.at source, [position add 3] eq 116] [
+            position = position add 4
+            spaces []
+            if [peek [] ne 40] [ failure = 'Expected ( after sqrt'
+                = 0.0 ]
+            if [depth ge 32] [ failure = 'Expression too deep'
+                = 0.0 ]
+            position = position add 1
+            depth = depth add 1
+            float value = expression []
+            depth = depth sub 1
+            if [str.len failure gt 0] [ = 0.0 ]
+            spaces []
+            if [peek [] ne 41] [ failure = 'Expected closing parenthesis'
+                = 0.0 ]
+            position = position add 1
+            if [value lt 0.0] [ failure = 'Square root of negative number'
+                = 0.0 ]
+            if [value eq 0.0] [ = 0.0 ]
+            # Scale into [1, 100) so Newton iteration also handles tiny inputs.
+            float scale = 1.0
+            while [value lt 1.0] [ value = value mul 100.0
+                scale = scale div 10.0 ]
+            while [value ge 100.0] [ value = value div 100.0
+                scale = scale mul 10.0 ]
+            float root = 10.0
+            int iteration = 0
+            while [iteration lt 16] [
+                root = [root add [value div root]] div 2.0
+                iteration = iteration add 1
+            ]
+            = root mul scale
+        ]
+    ]
+    if [ch eq 65 and position add 2 lt length] [
+        if [str.at source, [position add 1] eq 110 and str.at source, [position add 2] eq 115] [
+            position = position add 3
+            if [not has_previous_answer] [ failure = 'No previous answer'
+                = 0.0 ]
+            = previous_answer
+        ]
+    ]
+    if [ch eq 40] [
+        if [depth ge 32] [ failure = 'Expression too deep'
+            = 0.0 ]
+        position = position add 1
+        depth = depth add 1
+        float value = expression []
+        depth = depth sub 1
+        spaces []
+        if [peek [] ne 41] [ failure = 'Expected closing parenthesis'
+            = 0.0 ]
+        position = position add 1
+        = value
+    ]
+    = number []
+]
+
+fn power [] float [
+    float base = primary []
+    spaces []
+    if [str.len failure gt 0 or peek [] ne 94] [ = base ]
+    if [depth ge 32] [ failure = 'Expression too deep'
+        = 0.0 ]
+    position = position add 1
+    depth = depth add 1
+    float exponent = unary []
+    depth = depth sub 1
+    if [str.len failure gt 0] [ = 0.0 ]
+    if [exponent lt [0.0 sub 1000.0] or exponent gt 1000.0] [ failure = 'Power exponent out of range'
+        = 0.0 ]
+    int remaining = exponent as int
+    if [[remaining as float] ne exponent] [ failure = 'Power requires a whole exponent'
+        = 0.0 ]
+    if [base eq 0.0 and remaining eq 0] [ failure = 'Zero to the zero power is undefined'
+        = 0.0 ]
+    if [remaining lt 0] [
+        if [base eq 0.0] [ failure = 'Cannot divide by zero'
+            = 0.0 ]
+        base = 1.0 div base
+        bounded base
+        if [str.len failure gt 0] [ = 0.0 ]
+        remaining = 0 sub remaining
+    ]
+    float value = 1.0
+    while [remaining gt 0] [
+        if [remaining mod 2 ne 0] [
+            value = bounded [value mul base]
+            if [str.len failure gt 0] [ = 0.0 ]
+        ]
+        remaining = remaining div 2
+        if [remaining gt 0] [
+            base = bounded [base mul base]
+            if [str.len failure gt 0] [ = 0.0 ]
+        ]
+    ]
+    = value
+]
+
+fn unary [] float [
+    spaces []
+    int ch = peek []
+    if [ch eq 43 or ch eq 45] [
+        if [depth ge 32] [ failure = 'Expression too deep'
+            = 0.0 ]
+        position = position add 1
+        depth = depth add 1
+        float value = unary []
+        depth = depth sub 1
+        if [ch eq 45] [ = 0.0 sub value ]
+        = value
+    ]
+    = power []
+]
+
+fn percentage [] float [
+    float value = unary []
+    while [str.len failure eq 0] [
+        spaces []
+        if [peek [] ne 37] [ break ]
+        position = position add 1
+        value = value div 100.0
+    ]
+    = value
+]
+
+fn product [] float [
+    float value = percentage []
+    while [str.len failure eq 0] [
+        spaces []
+        int op = peek []
+        if [op ne 42 and op ne 47] [ break ]
+        position = position add 1
+        float right = percentage []
+        if [str.len failure gt 0] [ break ]
+        if [op eq 47 and right eq 0.0] [ failure = 'Cannot divide by zero'
+            break ]
+        if [op eq 42] [ value = value mul right ] else [ value = value div right ]
+        bounded value
+    ]
+    = value
+]
+
+fn expression [] float [
+    float value = product []
+    while [str.len failure eq 0] [
+        spaces []
+        int op = peek []
+        if [op ne 43 and op ne 45] [ break ]
+        position = position add 1
+        float right = product []
+        if [str.len failure gt 0] [ break ]
+        if [op eq 43] [ value = value add right ] else [ value = value sub right ]
+        bounded value
+    ]
+    = value
+]
+
+pub fn evaluate [str text] bool [
+    source = text
+    failure = ''
+    position = 0
+    depth = 0
+    answer = 0.0
+    if [not text] [ failure = 'Enter an expression'
+        = false ]
+    length = str.len text
+    if [length eq 0] [ failure = 'Enter an expression'
+        = false ]
+    if [length gt 256] [ failure = 'Expression too long'
+        = false ]
+    answer = expression []
+    spaces []
+    if [str.len failure eq 0 and position ne length] [ failure = 'Unexpected character' ]
+    if [str.len failure eq 0] [
+        previous_answer = answer
+        has_previous_answer = true
+    ]
+    = str.len failure eq 0
+]
+
+pub fn result [] float [ = answer ]
+pub fn error [] str [ = failure ]

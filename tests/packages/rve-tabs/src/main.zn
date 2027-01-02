@@ -1,0 +1,66 @@
+use 'rve' as ui
+use '../../../../src/view.zn' as view
+use '../../../../src/app.zn' as app
+
+extern fn puts [str text] int
+int failures = 0
+
+fn expect [bool ok, str message] int [
+    if [not ok] [
+        puts message
+        failures = failures add 1
+    ]
+    = 0
+]
+
+fn main [] int [
+    expect [ui.window 'Tabs', 400, 360], 'window'
+    int selected = ui.state_int 1
+    int derived = ui.derive_add selected, selected
+    expect [ui.tab 'Invalid', derived, 0 eq 0], 'derived selection must be rejected'
+    ui.row []
+    int a = ui.tab 'General', selected, 1
+    int b = ui.tab 'Details', selected, 2
+    ui.end []
+    ui.tab_page selected, 1
+    int first = ui.button 'First'
+    ui.end []
+    ui.tab_page selected, 2
+    int second = ui.button 'Second'
+    ui.end []
+    int after = ui.button 'After'
+    if [not ui.show []] [
+        puts [ui.error []]
+        ui.close []
+        = 1
+    ]
+    ui.Rect first_bounds = ui.bounds first
+    ui.Rect second_bounds = ui.bounds second
+    ui.Rect after_bounds = ui.bounds after
+    expect [first_bounds.h gt 0 and second_bounds.h eq 0], 'only selected page is visible'
+    expect [after_bounds.y eq first_bounds.y add first_bounds.h add 12], 'inactive page collapses without extra spacing'
+    expect [view.focus_element first], 'active page focus'
+    ui.set_int selected, 2
+    expect [not view.can_focus first and not view.focus_element first], 'hidden controls cannot receive focus'
+    app.sync_view []
+    expect [ui.focused [] eq 0], 'focus leaves an inactive page'
+    first_bounds = ui.bounds first
+    second_bounds = ui.bounds second
+    expect [first_bounds.h eq 0 and second_bounds.h gt 0], 'external mutation updates the visible page'
+    expect [ui.tab_selected b and not ui.tab_selected a], 'selected header state'
+    expect [view.focus_element b and view.activate [] eq b], 'activating selected tab still returns a handle'
+    expect [view.focus_element a and view.activate [] eq a], 'keyboard tab activation'
+    app.sync_view []
+    first_bounds = ui.bounds first
+    expect [ui.get_int selected eq 1 and first_bounds.h gt 0], 'tab activation switches pages'
+    ui.Rect rect = ui.bounds b
+    view.pointer_down [rect.x add 3], [rect.y add 3]
+    expect [view.pointer_up [rect.x add 3], [rect.y add 3] eq b], 'pointer activation'
+    app.sync_view []
+    second_bounds = ui.bounds second
+    expect [ui.get_int selected eq 2 and second_bounds.h gt 0], 'pointer switches pages'
+    ui.close []
+    if [failures ne 0] [ = 1 ]
+    puts 'RVE tabs passed'
+    = 0
+]

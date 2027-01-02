@@ -1,0 +1,98 @@
+# Higher-level primitives for the experimental offscreen Vulkan canvas.
+# All rectangles use drawable pixel coordinates and half-open bounds.
+use './canvas_vulkan.zn' as gpu
+use './layout.zn' as layout
+use './scene.zn' as scene
+
+int clip_x = 0
+int clip_y = 0
+int clip_w = 0
+int clip_h = 0
+
+pub fn open [int width, int height] bool [
+    if [not gpu.open width, height] [ = false ]
+    clip_x = 0
+    clip_y = 0
+    clip_w = width
+    clip_h = height
+    = true
+]
+pub fn close [] int [
+    clip_x = 0
+    clip_y = 0
+    clip_w = 0
+    clip_h = 0
+    = gpu.close []
+]
+pub fn error [] int [ = gpu.error [] ]
+pub fn width [] int [ = gpu.canvas_width [] ]
+pub fn height [] int [ = gpu.canvas_height [] ]
+pub fn pixels [] ptr int [ = gpu.pixels [] ]
+pub fn pixel [int x, int y] int [ = gpu.pixel x, y ]
+pub fn begin [int color] bool [
+    clip_x = 0
+    clip_y = 0
+    clip_w = width []
+    clip_h = height []
+    = gpu.begin color
+]
+pub fn finish [] bool [ = gpu.finish [] ]
+pub fn clip [int x, int y, int width, int height] bool [
+    if [width lt 0 or height lt 0] [ = false ]
+    layout.Rect clipped = scene.intersection [layout.rect x, y, width, height], [layout.rect 0, 0, [gpu.canvas_width []], [gpu.canvas_height []]]
+    clip_x = clipped.x
+    clip_y = clipped.y
+    clip_w = clipped.w
+    clip_h = clipped.h
+    = true
+]
+pub fn reset_clip [] int [
+    clip_x = 0
+    clip_y = 0
+    clip_w = width []
+    clip_h = height []
+    = 0
+]
+pub fn rect [int x, int y, int width, int height, int color] bool [
+    if [not gpu.is_recording [] or width le 0 or height le 0] [ = false ]
+    layout.Rect area = scene.intersection [layout.rect x, y, width, height], [layout.rect clip_x, clip_y, clip_w, clip_h]
+    if [area.w eq 0 or area.h eq 0] [ = true ]
+    = gpu.rect area.x, area.y, area.w, area.h, color
+]
+
+pub fn rounded [int x, int y, int width, int height, int radius, int color] bool [
+    if [not gpu.is_recording [] or width le 0 or height le 0 or radius lt 0] [ = false ]
+    # Limit arithmetic before calculating symmetric edges. Vulkan's current
+    # target is at most 4096px wide and tall.
+    if [x lt 0 sub 65536 or y lt 0 sub 65536 or x gt 65536 or y gt 65536] [ = false ]
+    if [width gt 65536 or height gt 65536] [ = false ]
+    if [radius gt 64] [ radius = 64 ]
+    if [radius gt width div 2] [ radius = width div 2 ]
+    if [radius gt height div 2] [ radius = height div 2 ]
+    if [radius eq 0] [ = rect x, y, width, height, color ]
+    if [height gt radius mul 2] [
+        if [not rect x, [y add radius], width, [height sub [radius mul 2]], color] [ = false ]
+    ]
+    int row = 0
+    int span = 0
+    while [row lt radius] [
+        int dy = radius sub row
+        while [[[span add 1] mul [span add 1]] add [dy mul dy] le [radius mul radius]] [ span = span add 1 ]
+        int inset = radius sub span
+        int extent = width sub [inset mul 2]
+        if [extent gt 0] [
+            if [not rect [x add inset], [y add row], extent, 1, color] [ = false ]
+            if [not rect [x add inset], [y add height sub row sub 1], extent, 1, color] [ = false ]
+        ]
+        row = row add 1
+    ]
+    = true
+]
+
+pub fn frame [int x, int y, int width, int height, int radius, int border, int fill] bool [
+    if [not rounded x, y, width, height, radius, border] [ = false ]
+    if [width le 2 or height le 2] [ = true ]
+    int inner = radius sub 1
+    if [inner lt 0] [ inner = 0 ]
+    = rounded [x add 1], [y add 1], [width sub 2], [height sub 2], inner, fill
+]

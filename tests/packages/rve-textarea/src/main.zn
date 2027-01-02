@@ -1,0 +1,131 @@
+use 'rve' as ui
+use '../../../../src/editor.zn' as editor
+use '../../../../src/platform.zn' as platform
+use '../../../../src/view.zn' as view
+
+extern fn SDL_PushEvent [ptr int event] int
+extern fn SDL_HasEvent [int kind] int
+extern fn puts [str message] int
+
+struct TestTextEvent [
+    int kind
+    int reserved
+    int stamp_upper
+    int stamp_lower
+    int window_id
+    int padding
+    str text
+    int edit_start
+    int edit_length
+]
+
+int failed = 0
+ptr int event = null
+int attempts = 0
+
+fn expect [bool condition, str message] int [
+    if [not condition] [
+        puts message
+        failed = failed add 1
+    ]
+    = 0
+]
+
+fn push_event [int kind] int [
+    int i = 0
+    while [i lt 32] [
+        event[i] = 0
+        i = i add 1
+    ]
+    event[0] = kind
+    event[4] = platform.window_id []
+    = expect [[SDL_PushEvent event] band 1 ne 0], 'could not queue textarea event'
+]
+
+fn push_redraw [] int [ = push_event 516 ]
+
+fn process_queued [int kind] int [
+    attempts = 0
+    while [[SDL_HasEvent kind ne 0] and attempts lt 16] [
+        ui.step []
+        attempts = attempts add 1
+    ]
+    = 0
+]
+
+fn push_key [int code] int [
+    int i = 0
+    while [i lt 32] [
+        event[i] = 0
+        i = i add 1
+    ]
+    event[0] = 768
+    event[4] = platform.window_id []
+    event[7] = code
+    expect [[SDL_PushEvent event] band 1 ne 0], 'could not queue textarea key'
+    push_redraw []
+    = 0
+]
+
+fn push_text [str value] int [
+    int i = 0
+    while [i lt 32] [
+        event[i] = 0
+        i = i add 1
+    ]
+    event[0] = 771
+    event[4] = platform.window_id []
+    ptr TestTextEvent text = event as ptr TestTextEvent
+    text.text = value
+    expect [[SDL_PushEvent event] band 1 ne 0], 'could not queue textarea text'
+    push_redraw []
+    = 0
+]
+
+fn main [] int [
+    event = sys.alloc 32
+    if [not event] [ = 1 ]
+    if [not ui.window 'Textarea test', 360, 220] [ = 2 ]
+    int value = ui.state_text ''
+    int field = ui.textarea value, 'Notes', 120
+    if [not ui.show []] [
+        puts [ui.error []]
+        ui.close []
+        sys.free event
+        = 3
+    ]
+
+    push_key platform.key_tab
+    process_queued 768
+    expect [ui.focused [] eq field], 'Tab should focus the textarea'
+    expect [view.element_kind field eq view.kind_textarea], 'the focused field must retain the textarea kind'
+    push_text 'ab\ncd'
+    process_queued 771
+    expect [str.eq [ui.get_text value], 'ab\ncd'], 'textarea must preserve committed newlines'
+    push_key platform.key_home
+    process_queued 768
+    expect [editor.caret_offset [] eq 3], 'Home should move to the current line start'
+    push_key platform.key_up_arrow
+    process_queued 768
+    expect [editor.caret_offset [] eq 0], 'Up should move to the previous line at the shaped x position'
+    push_key platform.key_down_arrow
+    process_queued 768
+    expect [editor.caret_offset [] eq 3], 'Down should move to the next line at the shaped x position'
+    push_key platform.key_end
+    process_queued 768
+    expect [editor.caret_offset [] eq 5], 'End should move to the current line end'
+
+    int quit = 0
+    while [quit lt 32] [
+        event[quit] = 0
+        quit = quit add 1
+    ]
+    event[0] = 256
+    expect [[SDL_PushEvent event] band 1 ne 0], 'could not queue textarea quit'
+    expect [ui.next_action [] eq 0], 'textarea app should quit cleanly'
+    ui.close []
+    sys.free event
+    if [failed ne 0] [ = 1 ]
+    puts 'RVE textarea passed'
+    = 0
+]

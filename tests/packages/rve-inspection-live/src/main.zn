@@ -1,0 +1,34 @@
+use 'rve' as ui
+
+# C's rename will not replace a file on Windows.
+link 'SDL3'
+extern fn SDL_RenamePath [str old, str new] int
+extern fn unlink [str path] int
+
+fn main [int argc, ptr str argv] int [
+    if [argc ne 3] [ = 1 ]
+    str path = argv[1]
+    str replacement = argv[2]
+    unlink path
+    ptr ui.Watch watch = ui.watch_inspection path
+    if [not watch] [ = 2 ]
+    if [not ui.inspection_changed watch] [ = 3 ]
+    if [ui.inspection_changed watch] [ = 4 ]
+    if [not ui.window 'Live fixture', 240, 220] [ = 5 ]
+    int value = ui.state_int 1
+    ui.number value
+    if [not ui.export_inspection path] [ = 6 ]
+    if [not ui.inspection_changed watch] [ = 7 ]
+    if [ui.inspection_changed watch] [ = 8 ]
+    ui.set_int value, 2
+    if [not ui.export_inspection replacement] [ = 9 ]
+    if [[SDL_RenamePath replacement, path] band 255 eq 0] [ = 10 ]
+    if [not ui.inspection_changed watch] [ = 11 ]
+    if [ui.inspection_changed watch] [ = 12 ]
+    unlink path
+    if [not ui.inspection_changed watch] [ = 13 ]
+    if [ui.inspection_changed watch] [ = 14 ]
+    ui.close_inspection_watch watch
+    ui.close []
+    = 0
+]

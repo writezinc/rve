@@ -1,0 +1,528 @@
+# Text for a stage. Pango shapes a label, Cairo draws it once, and the result
+# is kept for the frames that follow. Sizes and widths are real pixels here.
+use './raster.zn' as raster
+
+link 'pangocairo-1.0'
+link 'pango-1.0'
+link 'gobject-2.0'
+link 'glib-2.0'
+link 'cairo'
+link 'fontconfig'
+
+extern fn cairo_image_surface_create [int format, int width, int height] ptr char
+extern fn cairo_surface_status [ptr char surface] int
+extern fn cairo_surface_destroy [ptr char surface] int
+extern fn cairo_surface_flush [ptr char surface] int
+extern fn cairo_image_surface_get_data [ptr char surface] ptr int
+extern fn cairo_image_surface_get_stride [ptr char surface] int
+extern fn cairo_create [ptr char surface] ptr char
+extern fn cairo_destroy [ptr char ctx] int
+extern fn cairo_move_to [ptr char ctx, float x, float y] int
+extern fn cairo_set_source_rgb [ptr char ctx, float r, float g, float b] int
+extern fn cairo_font_options_create [] ptr char
+extern fn cairo_font_options_destroy [ptr char options] int
+extern fn cairo_font_options_set_antialias [ptr char options, int kind] int
+extern fn cairo_font_options_set_hint_style [ptr char options, int kind] int
+extern fn cairo_font_options_set_hint_metrics [ptr char options, int kind] int
+extern fn pango_cairo_font_map_new [] ptr char
+extern fn pango_font_map_create_context [ptr char map] ptr char
+extern fn pango_cairo_context_set_font_options [ptr char pango_ctx, ptr char options] int
+extern fn pango_context_set_round_glyph_positions [ptr char pango_ctx, bool on] int
+extern fn pango_context_get_metrics [ptr char pango_ctx, ptr char desc, ptr char language] ptr char
+extern fn pango_font_metrics_get_ascent [ptr char metrics] int
+extern fn pango_font_metrics_get_descent [ptr char metrics] int
+extern fn pango_font_metrics_unref [ptr char metrics] int
+extern fn pango_layout_new [ptr char pango_ctx] ptr char
+extern fn pango_cairo_show_layout [ptr char ctx, ptr char layout] int
+extern fn pango_font_description_new [] ptr char
+extern fn pango_font_description_free [ptr char desc] int
+extern fn pango_font_description_set_family [ptr char desc, str family] int
+extern fn pango_font_description_set_absolute_size [ptr char desc, float size] int
+extern fn pango_font_description_set_weight [ptr char desc, int weight] int
+extern fn pango_layout_set_font_description [ptr char layout, ptr char desc] int
+extern fn pango_layout_set_text [ptr char layout, str label, int length] int
+extern fn pango_layout_set_width [ptr char layout, int width] int
+extern fn pango_layout_set_ellipsize [ptr char layout, int mode] int
+extern fn pango_layout_set_attributes [ptr char layout, ptr char list] int
+extern fn pango_layout_get_extents [ptr char layout, ptr int ink, ptr int logical] int
+extern fn pango_layout_get_baseline [ptr char layout] int
+extern fn pango_layout_get_cursor_pos [ptr char layout, int index, ptr int strong, ptr int weak] int
+extern fn pango_layout_xy_to_index [ptr char layout, int x, int y, ptr int index, ptr int trailing] int
+extern fn pango_attr_list_new [] ptr char
+extern fn pango_attr_list_insert [ptr char list, ptr char attribute] int
+extern fn pango_attr_list_unref [ptr char list] int
+extern fn pango_attr_font_features_new [str features] ptr char
+extern fn g_object_unref [ptr char object] int
+extern fn g_utf8_validate [str text, long length, ptr char end] int
+extern fn g_utf8_make_valid [str text, long length] str
+extern fn g_free [ptr char memory] int
+extern fn FcConfigAppFontAddFile [ptr char config, str path] int
+link 'SDL3'
+extern fn SDL_GetPlatform [] str
+extern fn SDL_setenv_unsafe [str name, str value, int overwrite] int
+
+# Fonts added from files are only seen by Pango's Fontconfig backend, which is
+# not the default on Windows. This has to run before the first text is shaped.
+pub fn use_fontconfig [] int [
+    if [str.eq [SDL_GetPlatform []], 'Windows'] [ SDL_setenv_unsafe 'PANGOCAIRO_BACKEND', 'fc', 0 ]
+    = 0
+]
+
+pub struct Label [
+    pub str text
+    pub int hash
+    # In 1/64 of a pixel.
+    pub int size
+    pub int weight
+    # Zero, or the width where an ellipsis ends the label.
+    pub int limit
+    pub float width
+    # The drawn part, seen from the start of the line on the baseline.
+    pub int x
+    pub int y
+    pub int w
+    pub int h
+    pub ptr int mask
+    pub bool drawn
+    # Has colors of its own.
+    pub bool colored
+    pub int id
+    int seen
+    int next
+]
+
+pub ptr Label labels = null
+int room = 0
+int count = 0
+int open_slot = 0
+int buckets = 4096
+ptr int table = null
+int next_id = 1
+int now = 1
+int held = 0
+int used = 0
+# Above these numbers labels that are out of use make room.
+int most_labels = 3000
+int most_pixels = 2000000
+
+str family = null
+bool numbers = false
+ptr char context = null
+ptr char layout = null
+ptr char font = null
+ptr char even_digits = null
+ptr int box = null
+ptr int trailing = null
+float ascent = 0.93
+float descent = 0.24
+
+fn ready [] bool [
+    if [layout] [ = true ]
+    if [not table] [
+        table = sys.alloc buckets
+        if [not table] [ = false ]
+        int i = 0
+        while [i lt buckets] [
+            table[i] = 0
+            i = i add 1
+        ]
+    ]
+    if [not box] [ box = sys.alloc 4 ]
+    if [not trailing] [ trailing = sys.alloc 1 ]
+    if [not box or not trailing] [ = false ]
+    use_fontconfig []
+    ptr char map = pango_cairo_font_map_new []
+    if [not map] [ = false ]
+    context = pango_font_map_create_context map
+    g_object_unref map
+    if [not context] [ = false ]
+    # Grey edges, heights fitted to pixels, widths left alone: letters keep
+    # their distances at every scale.
+    ptr char options = cairo_font_options_create []
+    cairo_font_options_set_antialias options, 2
+    cairo_font_options_set_hint_style options, 2
+    cairo_font_options_set_hint_metrics options, 2
+    pango_cairo_context_set_font_options context, options
+    cairo_font_options_destroy options
+    pango_context_set_round_glyph_positions context, false
+    layout = pango_layout_new context
+    font = pango_font_description_new []
+    even_digits = pango_attr_list_new []
+    pango_attr_list_insert even_digits, [pango_attr_font_features_new 'tnum=1']
+    if [not layout or not font] [
+        drop_font []
+        = false
+    ]
+    if [family] [ pango_font_description_set_family font, family ]
+    else [ pango_font_description_set_family font, 'Sans' ]
+    pango_font_description_set_absolute_size font, 1024000.0
+    ptr char metrics = pango_context_get_metrics context, font, null
+    if [metrics] [
+        ascent = [pango_font_metrics_get_ascent metrics] div 1024000.0
+        descent = [pango_font_metrics_get_descent metrics] div 1024000.0
+        pango_font_metrics_unref metrics
+    ]
+    if [numbers] [ pango_layout_set_attributes layout, even_digits ]
+    = true
+]
+
+fn drop_font [] int [
+    if [layout] [ g_object_unref layout ]
+    if [context] [ g_object_unref context ]
+    if [font] [ pango_font_description_free font ]
+    if [even_digits] [ pango_attr_list_unref even_digits ]
+    layout = null
+    context = null
+    font = null
+    even_digits = null
+    = 0
+]
+
+fn drop [int i] int [
+    if [labels[i].text] [ sys.free labels[i].text ]
+    if [labels[i].mask] [
+        sys.free labels[i].mask
+        held = held sub [labels[i].w mul labels[i].h]
+    ]
+    labels[i].text = null
+    labels[i].mask = null
+    labels[i].next = open_slot
+    open_slot = i
+    used = used sub 1
+    = 0
+]
+
+# Forget every label, for another font or when the stage closes.
+pub fn forget [] int [
+    int i = 1
+    while [i lt count] [
+        if [labels[i].text] [ drop i ]
+        i = i add 1
+    ]
+    if [table] [
+        i = 0
+        while [i lt buckets] [
+            table[i] = 0
+            i = i add 1
+        ]
+    ]
+    if [labels] [ sys.free labels ]
+    labels = null
+    room = 0
+    count = 0
+    open_slot = 0
+    held = 0
+    used = 0
+    = 0
+]
+
+pub fn close [] int [
+    forget []
+    drop_font []
+    if [table] [ sys.free table ]
+    if [box] [ sys.free box ]
+    if [trailing] [ sys.free trailing ]
+    table = null
+    box = null
+    trailing = null
+    = 0
+]
+
+pub fn use_family [str name] int [
+    if [not name] [ = 0 ]
+    if [family] [
+        if [str.eq family, name] [ = 1 ]
+        sys.free family
+    ]
+    family = str.slice name, 0, [str.len name]
+    forget []
+    = drop_font []
+]
+
+pub fn family_name [] str [
+    if [family] [ = family ]
+    = 'Sans'
+]
+
+pub fn use_file [str path] bool [
+    if [not path] [ = false ]
+    use_fontconfig []
+    if [[FcConfigAppFontAddFile null, path] eq 0] [ = false ]
+    forget []
+    drop_font []
+    = true
+]
+
+pub fn use_numbers [bool on] int [
+    if [on eq numbers] [ = 0 ]
+    numbers = on
+    if [layout] [
+        if [on] [ pango_layout_set_attributes layout, even_digits ]
+        else [ pango_layout_set_attributes layout, null ]
+    ]
+    = 1
+]
+
+pub fn above [float size] float [
+    ready []
+    = ascent mul size
+]
+
+pub fn line [float size] float [
+    ready []
+    = [ascent add descent] mul size
+]
+
+fn arrange [str text, int size, int weight] int [
+    pango_font_description_set_absolute_size font, [size mul 16.0]
+    pango_font_description_set_weight font, weight
+    pango_layout_set_font_description layout, font
+    = pango_layout_set_text layout, text, [0 sub 1]
+]
+
+fn hash_of [str text, int size, int weight, int limit] int [
+    int n = str.len text
+    int h = size mul 31 add weight mul 31 add limit
+    if [numbers] [ h = h bxor 1431655765 ]
+    int i = 0
+    while [i lt n] [
+        h = [h bxor [str.at text, i]] mul 16777619
+        i = i add 1
+    ]
+    = h bxor [h shr 15]
+]
+
+fn down [int units] int [ = units shr 10 ]
+
+# The slot of a label, zero when there is nothing to show. Slots stay valid
+# until the next sweep.
+pub fn find [str text, float pixels, int weight, int limit] int [
+    if [not text] [ = 0 ]
+    if [[str.len text] eq 0 or not ready []] [ = 0 ]
+    if [not [pixels gt 0.5]] [ = 0 ]
+    if [pixels gt 1000.0] [ pixels = 1000.0 ]
+    if [weight lt 100] [ weight = 100 ]
+    if [weight gt 1000] [ weight = 1000 ]
+    int size = [pixels mul 64.0 add 0.5] as int
+    int h = hash_of text, size, weight, limit
+    int bucket = h band [buckets sub 1]
+    int i = table[bucket]
+    while [i ne 0] [
+        if [labels[i].hash eq h and labels[i].size eq size and labels[i].weight eq weight and labels[i].limit eq limit] [
+            if [str.eq labels[i].text, text] [
+                labels[i].seen = now
+                = i
+            ]
+        ]
+        i = labels[i].next
+    ]
+    str owned = str.slice text, 0, [str.len text]
+    if [not owned] [ = 0 ]
+    i = open_slot
+    if [i ne 0] [ open_slot = labels[i].next ]
+    else [
+        if [count ge room] [
+            int bigger = room mul 2 add 512
+            ptr Label moved = null
+            if [labels] [ moved = sys.realloc labels, bigger ]
+            else [ moved = sys.alloc bigger ]
+            if [not moved] [
+                sys.free owned
+                = 0
+            ]
+            labels = moved
+            room = bigger
+            if [count eq 0] [ count = 1 ]
+        ]
+        i = count
+        count = count add 1
+    ]
+    labels[i] = Label [owned, h, size, weight, limit, 0.0, 0, 0, 0, 0, null, false, false, next_id, now, table[bucket]]
+    next_id = next_id add 1
+    table[bucket] = i
+    used = used add 1
+    shape i
+    pango_layout_get_extents layout, null, box
+    labels[i].width = box[2] div 1024.0
+    if [limit gt 0] [ unlimited [] ]
+    = i
+]
+
+fn shape [int i] int [
+    str text = labels[i].text
+    if [[g_utf8_validate text, [0 sub 1], null] band 1 eq 0] [
+        str valid = g_utf8_make_valid text, [0 sub 1]
+        arrange valid, labels[i].size, labels[i].weight
+        g_free [valid as ptr char]
+    ] else [ arrange text, labels[i].size, labels[i].weight ]
+    if [labels[i].limit gt 0] [
+        pango_layout_set_ellipsize layout, 3
+        pango_layout_set_width layout, [labels[i].limit mul 1024]
+    ]
+    = 0
+]
+
+fn unlimited [] int [
+    pango_layout_set_width layout, [0 sub 1]
+    = pango_layout_set_ellipsize layout, 0
+]
+
+# Make sure the label has its pixels.
+pub fn draw [int i] bool [
+    if [labels[i].drawn] [ = labels[i].mask ne null ]
+    labels[i].drawn = true
+    shape i
+    pango_layout_get_extents layout, box, null
+    int line = pango_layout_get_baseline layout
+    int x = [box[0] shr 10] sub 1
+    int y = [[box[1] sub line] shr 10] sub 1
+    int w = [[box[0] add box[2] add 1023] shr 10] add 1 sub x
+    int h = [[box[1] sub line add box[3] add 1023] shr 10] add 1 sub y
+    if [box[2] gt 0 and box[3] gt 0] [ rasterize i, x, y, w, h, line ]
+    if [labels[i].limit gt 0] [ unlimited [] ]
+    = labels[i].mask ne null
+]
+
+fn rasterize [int i, int x, int y, int w, int h, int line] int [
+    # Longer than any screen: only the start shows.
+    if [w gt 16384] [ w = 16384 ]
+    if [h gt 4096] [ h = 4096 ]
+    ptr char image = cairo_image_surface_create 0, w, h
+    if [[cairo_surface_status image] ne 0] [ = cairo_surface_destroy image ]
+    ptr char ctx = cairo_create image
+    cairo_set_source_rgb ctx, 1.0, 1.0, 1.0
+    cairo_move_to ctx, [0 sub x], [0 sub y sub [line div 1024.0]]
+    pango_cairo_show_layout ctx, layout
+    cairo_destroy ctx
+    ptr int to = ink image, w, h
+    if [to] [
+        labels[i].colored = ink_colored
+        labels[i].mask = to
+        labels[i].x = x
+        labels[i].y = y
+        labels[i].w = w
+        labels[i].h = h
+        held = held add [w mul h]
+    ]
+    = cairo_surface_destroy image
+]
+
+# What was drawn in white: the coverage of every pixel as bytes, or the pixels
+# when some letter brought its own colors. The caller frees it.
+pub bool ink_colored = false
+pub fn ink [ptr char image, int w, int h] ptr int [
+    cairo_surface_flush image
+    ptr int from = cairo_image_surface_get_data image
+    int stride = [cairo_image_surface_get_stride image] div 4
+    ink_colored = false
+    if [not from] [ = null ]
+    # White ink has the same red as alpha. Anything else brought colors.
+    int other = 0
+    int row = 0
+    while [row lt h] [
+        int a = row mul stride
+        int k = 0
+        while [k lt w] [
+            int p = from[a add k]
+            other = other bor [[[p shr 24] band 255] bxor [[p shr 16] band 255]]
+            k = k add 1
+        ]
+        row = row add 1
+    ]
+    ptr int to = null
+    row = 0
+    if [other eq 0] [
+        to = sys.alloc [raster.cover_room [w mul h]]
+        while [to and row lt h] [
+            raster.cover_bytes from, [row mul stride], to, [row mul w], w
+            row = row add 1
+        ]
+    ] else [
+        to = sys.alloc [w mul h]
+        if [not to] [ = null ]
+        ink_colored = true
+        while [row lt h] [
+            int k = 0
+            while [k lt w] [
+                to[row mul w add k] = from[row mul stride add k]
+                k = k add 1
+            ]
+            row = row add 1
+        ]
+    ]
+    = to
+]
+
+# Where text is laid out, for paragraphs that need more than a label. Borrowed.
+pub fn letters [] ptr char [
+    if [not ready []] [ = null ]
+    = context
+]
+
+# Where the caret stands before this byte.
+pub fn caret [str text, float pixels, int weight, int byte] float [
+    if [not text or not ready []] [ = 0.0 ]
+    if [not [pixels gt 0.5]] [ = 0.0 ]
+    int n = str.len text
+    if [byte lt 0] [ byte = 0 ]
+    if [byte gt n] [ byte = n ]
+    while [byte gt 0 and byte lt n and [[str.at text, byte] band 192] eq 128] [ byte = byte sub 1 ]
+    arrange text, [[pixels mul 64.0 add 0.5] as int], weight
+    pango_layout_get_cursor_pos layout, byte, box, null
+    = box[0] div 1024.0
+]
+
+# The byte whose caret position is nearest to x.
+pub fn at [str text, float pixels, int weight, float x] int [
+    if [not text or not ready []] [ = 0 ]
+    if [not [pixels gt 0.5]] [ = 0 ]
+    if [x gt 1000000.0] [ x = 1000000.0 ]
+    if [not [x gt [0.0 sub 1000000.0]]] [ x = 0.0 sub 1000000.0 ]
+    arrange text, [[pixels mul 64.0 add 0.5] as int], weight
+    int n = str.len text
+    box[0] = 0
+    trailing[0] = 0
+    pango_layout_xy_to_index layout, [[x mul 1024.0] as int], 0, box, trailing
+    int byte = box[0]
+    int more = trailing[0]
+    while [more gt 0 and byte lt n] [
+        byte = byte add 1
+        while [byte lt n and [[str.at text, byte] band 192] eq 128] [ byte = byte add 1 ]
+        more = more sub 1
+    ]
+    if [byte lt 0] [ byte = 0 ]
+    if [byte gt n] [ byte = n ]
+    = byte
+]
+
+fn detach [int i] int [
+    int bucket = labels[i].hash band [buckets sub 1]
+    if [table[bucket] eq i] [
+        table[bucket] = labels[i].next
+        = 0
+    ]
+    int k = table[bucket]
+    while [labels[k].next ne i] [ k = labels[k].next ]
+    labels[k].next = labels[i].next
+    = 0
+]
+
+# Call once a frame. Labels that were not used for a while are let go when
+# there are too many, the running timecodes first of all.
+pub fn sweep [] int [
+    now = now add 1
+    if [used le most_labels and held le most_pixels] [ = 0 ]
+    int age = 240
+    while [age ge 2 and [used gt [most_labels div 2] or held gt [most_pixels div 2]]] [
+        int i = 1
+        while [i lt count] [
+            if [labels[i].text and [now sub labels[i].seen] ge age] [
+                detach i
+                drop i
+            ]
+            i = i add 1
+        ]
+        age = age div 3
+    ]
+    = 0
+]

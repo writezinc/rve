@@ -1,0 +1,165 @@
+# Optional Linux AT-SPI adapter. The ordinary RVE library has no AccessKit
+# link dependency. All Zinc data access stays on the SDL thread.
+use '../src/app.zn' as app
+use '../src/editor.zn' as editor
+use '../src/layout.zn' as layout
+use '../src/platform.zn' as native
+use '../src/reactive.zn' as state
+use '../src/view.zn' as view
+
+link 'rve_accesskit'
+
+extern fn rve_a11y_open [str title, int wake_type, int window_id] int
+extern fn rve_a11y_begin [str title, int focus, int width, int height, int window_focused] int
+extern fn rve_a11y_node [int id, int parent, int role, int x, int y, int w, int h, str name, str value, int minimum, int maximum, int number] int
+extern fn rve_a11y_text_selection [int id, int anchor, int focus] int
+extern fn rve_a11y_publish [] int
+extern fn rve_a11y_next_action [ptr int id, ptr int value, ptr int end] int
+extern fn rve_a11y_close [] int
+
+bool opened = false
+bool last_focus = false
+ptr int action = null
+ptr int number = null
+ptr int end = null
+
+pub fn detach [] int [
+    if [opened] [ rve_a11y_close [] ]
+    if [action] [ sys.free action ]
+    if [number] [ sys.free number ]
+    if [end] [ sys.free end ]
+    opened = false
+    action = null
+    number = null
+    end = null
+    = 0
+]
+
+fn publish [bool focused] bool [
+    int begun = rve_a11y_begin [app.window_title []], [view.focused []], [native.width []], [native.height []], [focused as int]
+    if [begun eq 0] [ = false ]
+    int id = view.first_element []
+    while [id ne 0] [
+        int kind = view.element_kind id
+        layout.Rect bounds = view.bounds id
+        int parent = view.parent_element id
+        str label = view.semantic_label id
+        str value = ''
+        int minimum = 0
+        int maximum = 0
+        int current = 0
+        if [kind eq view.kind_input] [
+            value = view.content id
+        ]
+        if [kind eq view.kind_text or kind eq view.kind_number] [
+            label = view.content id
+        ]
+        if [kind eq view.kind_checkbox or kind eq view.kind_switch] [
+            if [view.checked id] [ current = 1 ]
+        ]
+        if [kind eq view.kind_slider] [
+            minimum = view.slider_range id, false
+            maximum = view.slider_range id, true
+            current = state.get_int [view.binding_id id]
+        ]
+        if [rve_a11y_node id, parent, kind, bounds.x, bounds.y, bounds.w, bounds.h, label, value, minimum, maximum, current eq 0] [ = false ]
+        if [kind eq view.kind_input] [
+            int anchor = 0
+            int caret = 0
+            if [id eq view.focused []] [
+                anchor = editor.anchor_offset []
+                caret = editor.caret_offset []
+            ]
+            if [rve_a11y_text_selection id, anchor, caret eq 0] [ = false ]
+        ]
+        id = view.next_element id
+    ]
+    last_focus = focused
+    = rve_a11y_publish [] ne 0
+]
+
+# Attach after ui.show. False lets an application retain its normal event loop.
+pub fn attach [] bool [
+    if [opened] [ = true ]
+    int window = native.window_id []
+    int wake = native.wake_event_type []
+    if [window eq 0 or wake eq 0] [ = false ]
+    action = sys.alloc 1
+    number = sys.alloc 1
+    end = sys.alloc 1
+    if [not action or not number or not end] [
+        detach []
+        = false
+    ]
+    opened = rve_a11y_open [app.window_title []], wake, window ne 0
+    if [opened] [
+        if [publish [native.window_focused []]] [ = true ]
+    ]
+    detach []
+    = false
+]
+
+# AccessKit character indices count Unicode scalars. Zinc editor uses UTF-8 bytes.
+fn character_byte [str text, int target] int [
+    if [target lt 0] [ = 0 sub 1 ]
+    int position = 0
+    int count = 0
+    int length = str.len text
+    while [position lt length and count lt target] [
+        position = position add 1
+        while [position lt length and [[str.at text, position] band 192] eq 128] [
+            position = position add 1
+        ]
+        count = count add 1
+    ]
+    if [count ne target] [ = 0 sub 1 ]
+    = position
+]
+
+fn requested_action [] int [
+    int kind = rve_a11y_next_action action, number, end
+    while [kind ne 0] [
+        int id = action[0]
+        if [kind eq 1 and view.can_focus id] [
+            if [view.focus_element id] [
+                int activated = view.activate_element id
+                if [activated ne 0] [ = activated ]
+            ]
+        ]
+        if [kind eq 2] [ view.focus_element id ]
+        if [kind eq 3 and view.can_focus id] [ view.set_slider_value id, number[0] ]
+        if [kind eq 4 and view.element_kind id eq view.kind_input] [
+            if [view.focus_element id] [
+                str text = view.content id
+                int start_byte = character_byte text, number[0]
+                int end_byte = character_byte text, end[0]
+                if [start_byte ge 0 and end_byte ge 0] [
+                    if [editor.set_selection start_byte, end_byte] [ view.invalidate [] ]
+                ]
+            ]
+        ]
+        kind = rve_a11y_next_action action, number, end
+    ]
+    = 0
+]
+
+pub fn next_action [] int [
+    while [opened] [
+        int action_id = requested_action []
+        app.sync_view []
+        bool focused = native.window_focused []
+        if [view.paint_pending [] or focused ne last_focus] [
+            if [not publish focused] [ detach [] ]
+        ]
+        if [action_id ne 0] [ = action_id ]
+        if [opened] [
+            int result = app.step []
+            if [result eq 0] [
+                detach []
+                = 0
+            ]
+            if [result gt 0] [ = result ]
+        ]
+    ]
+    = app.next_action []
+]

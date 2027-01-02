@@ -1,0 +1,15 @@
+use '../examples/rve-calculator/src/calculator.zn' as calc
+use '../examples/rve-calculator/src/format.zn' as format
+
+fn main [int argc, ptr str argv] int [
+    if [argc ne 2] [ = 2 ]
+    if [not calc.evaluate argv[1]] [
+        io.print [calc.error []]
+        = 1
+    ]
+    str result = format.number [calc.result []]
+    if [not result] [ = 2 ]
+    io.print result
+    sys.free result
+    = 0
+]

@@ -1,0 +1,383 @@
+# Retained, single-threaded state graph. Dependencies can only point to
+# existing nodes, so creation order is also the graph's topological order.
+
+struct Node [
+    int kind
+    int value
+    str content
+    int revision
+    int left
+    int right
+    int first_edge
+    bool queued
+    int next_pending
+]
+
+struct Edge [
+    int target
+    int next
+]
+
+int KIND_INT = 1
+int KIND_TEXT = 2
+int KIND_ADD = 3
+int KIND_SUB = 4
+int KIND_MUL = 5
+int KIND_DIV = 6
+int KIND_MOD = 7
+int KIND_MIN = 8
+int KIND_MAX = 9
+int KIND_EQ = 10
+int KIND_NE = 11
+int KIND_LT = 12
+int KIND_LE = 13
+int KIND_GT = 14
+int KIND_GE = 15
+
+int CAPACITY = 1024
+ptr Node nodes = null
+ptr Edge edges = null
+int node_count = 0
+int edge_count = 0
+int handle_base = 0
+int batch_depth = 0
+int pending = 0
+
+# Frees graph-owned strings and invalidates handles from this graph.
+pub fn reset [] int [
+    int slot = 1
+    while [slot le node_count] [
+        if [nodes[slot].kind eq KIND_TEXT] [
+            sys.free nodes[slot].content
+        ]
+        slot = slot add 1
+    ]
+    if [nodes] [ sys.free nodes ]
+    if [edges] [ sys.free edges ]
+    nodes = null
+    edges = null
+    handle_base = handle_base add node_count
+    node_count = 0
+    edge_count = 0
+    batch_depth = 0
+    pending = 0
+    = 0
+]
+
+fn slot_for [int id] int [
+    if [id le handle_base or id gt handle_base add node_count] [ = 0 ]
+    = id sub handle_base
+]
+
+fn int_slot [int slot] bool [
+    if [slot eq 0] [ = false ]
+    = nodes[slot].kind ne KIND_TEXT
+]
+
+fn add_node [int kind, int value, str content, int left, int right] int [
+    if [node_count eq CAPACITY or handle_base eq 2147483647 sub node_count] [ = 0 ]
+    if [not nodes] [
+        nodes = sys.alloc [CAPACITY add 1]
+        if [not nodes] [ = 0 ]
+        edges = sys.alloc [CAPACITY mul 2 add 1]
+        if [not edges] [
+            sys.free nodes
+            nodes = null
+            = 0
+        ]
+    ]
+    node_count = node_count add 1
+    nodes[node_count] = Node [kind, value, content, 1, left, right, 0, false, 0]
+    = node_count
+]
+
+# Observable integers and text return positive handles. Zero signals failure.
+pub fn state_int [int value] int [
+    int slot = add_node KIND_INT, value, '', 0, 0
+    if [slot eq 0] [ = 0 ]
+    = handle_base add slot
+]
+
+pub fn state_text [str value] int [
+    str copy = str.slice value, 0, [str.len value]
+    if [not copy] [ = 0 ]
+    int slot = add_node KIND_TEXT, 0, copy, 0, 0
+    if [slot eq 0] [
+        sys.free copy
+        = 0
+    ]
+    = handle_base add slot
+]
+
+pub fn is_int [int id] bool [ = int_slot [slot_for id] ]
+
+pub fn is_source_int [int id] bool [
+    int slot = slot_for id
+    if [slot eq 0] [ = false ]
+    = nodes[slot].kind eq KIND_INT
+]
+
+pub fn is_text [int id] bool [
+    int slot = slot_for id
+    if [slot eq 0] [ = false ]
+    = nodes[slot].kind eq KIND_TEXT
+]
+
+# Internal validation for a pool of distinct live text bindings. Use slots as
+# bitmap indices so validation is linear in pool size, even after reset has
+# advanced handle_base. No state is changed on failure.
+pub fn validate_text_pool [ptr int bindings, int count] bool [
+    if [not bindings or count le 0 or count gt CAPACITY] [ = false ]
+    ptr int seen = sys.alloc 33
+    if [not seen] [ = false ]
+    int i = 0
+    while [i lt 33] [ seen[i] = 0
+        i = i add 1 ]
+    i = 0
+    bool valid = true
+    while [i lt count and valid] [
+        int slot = slot_for bindings[i]
+        if [slot eq 0] [ valid = false ] else [
+            int word = slot div 32
+            int mask = 1 shl [slot mod 32]
+            if [nodes[slot].kind ne KIND_TEXT or [seen[word] band mask] ne 0] [ valid = false ]
+            seen[word] = seen[word] bor mask
+        ]
+        i = i add 1
+    ]
+    sys.free seen
+    = valid
+]
+
+# Copy every changed value before replacing any binding. Input strings may
+# borrow values from this same pool. A failed allocation leaves it untouched.
+pub fn set_text_pool [ptr int bindings, int capacity, ptr str values, int offset, int count] bool [
+    if [capacity le 0 or capacity gt CAPACITY or offset lt 0 or count lt 0 or count gt capacity] [ = false ]
+    if [count gt 0 and not values] [ = false ]
+    if [count gt 2147483647 sub offset] [ = false ]
+    if [not validate_text_pool bindings, capacity] [ = false ]
+    ptr str staged = sys.alloc capacity
+    if [not staged] [ = false ]
+    int i = 0
+    while [i lt capacity] [ staged[i] = null
+        i = i add 1 ]
+    i = 0
+    bool ok = true
+    while [i lt capacity] [
+        str value = ''
+        if [i lt count] [
+            if [values[offset add i]] [ value = values[offset add i] ]
+        ]
+        int slot = slot_for bindings[i]
+        if [not str.eq nodes[slot].content, value] [
+            staged[i] = str.slice value, 0, [str.len value]
+            if [not staged[i]] [ ok = false
+                break ]
+        ]
+        i = i add 1
+    ]
+    if [ok] [
+        i = 0
+        while [i lt capacity] [
+            if [staged[i]] [
+                int slot = slot_for bindings[i]
+                sys.free nodes[slot].content
+                nodes[slot].content = staged[i]
+                nodes[slot].revision = nodes[slot].revision add 1
+                staged[i] = null
+            ]
+            i = i add 1
+        ]
+    ]
+    i = 0
+    while [i lt capacity] [
+        if [staged[i]] [ sys.free staged[i] ]
+        i = i add 1
+    ]
+    sys.free staged
+    = ok
+]
+
+pub fn version [int id] int [
+    int slot = slot_for id
+    if [slot eq 0] [ = 0 ]
+    = nodes[slot].revision
+]
+
+# Inspect either direct input of a derived value using stable state handles.
+pub fn dependency [int id, bool right] int [
+    int slot = slot_for id
+    if [slot eq 0] [ = 0 ]
+    int source = nodes[slot].left
+    if [right] [ source = nodes[slot].right ]
+    if [source eq 0] [ = 0 ]
+    = handle_base add source
+]
+
+pub fn get_int [int id] int [
+    int slot = slot_for id
+    if [not int_slot slot] [ = 0 ]
+    = nodes[slot].value
+]
+
+# Borrows text until the state changes or the graph resets.
+pub fn get_text [int id] str [
+    int slot = slot_for id
+    if [slot eq 0] [ = '' ]
+    if [nodes[slot].kind ne KIND_TEXT] [ = '' ]
+    = nodes[slot].content
+]
+
+fn subscribe [int source, int target] int [
+    edge_count = edge_count add 1
+    edges[edge_count] = Edge [target, nodes[source].first_edge]
+    nodes[source].first_edge = edge_count
+    = 0
+]
+
+fn evaluate [int kind, int left, int right] int [
+    int a = nodes[left].value
+    int b = nodes[right].value
+    if [kind eq KIND_ADD] [ = a add b ]
+    if [kind eq KIND_SUB] [ = a sub b ]
+    if [kind eq KIND_MUL] [ = a mul b ]
+    if [kind eq KIND_EQ] [ = [a eq b] as int ]
+    if [kind eq KIND_NE] [ = [a ne b] as int ]
+    if [kind eq KIND_LT] [ = [a lt b] as int ]
+    if [kind eq KIND_LE] [ = [a le b] as int ]
+    if [kind eq KIND_GT] [ = [a gt b] as int ]
+    if [kind eq KIND_GE] [ = [a ge b] as int ]
+    if [kind eq KIND_MIN] [
+        if [a lt b] [ = a ]
+        = b
+    ]
+    if [kind eq KIND_MAX] [
+        if [a gt b] [ = a ]
+        = b
+    ]
+    if [kind eq KIND_DIV or kind eq KIND_MOD] [
+        if [b eq 0] [ = 0 ]
+        # Guard the only signed division overflow before emitting div or mod.
+        if [a eq [0 sub 2147483647 sub 1] and b eq [0 sub 1]] [
+            if [kind eq KIND_DIV] [ = a ]
+            = 0
+        ]
+        if [kind eq KIND_DIV] [ = a div b ]
+        = a mod b
+    ]
+    = 0
+]
+
+fn derive [int kind, int left_id, int right_id] int [
+    int left = slot_for left_id
+    int right = slot_for right_id
+    if [not int_slot left or not int_slot right] [ = 0 ]
+    int value = evaluate kind, left, right
+    int slot = add_node kind, value, '', left, right
+    if [slot eq 0] [ = 0 ]
+    subscribe left, slot
+    if [left ne right] [ subscribe right, slot ]
+    = handle_base add slot
+]
+
+pub fn derive_add [int left, int right] int [ = derive KIND_ADD, left, right ]
+pub fn derive_sub [int left, int right] int [ = derive KIND_SUB, left, right ]
+pub fn derive_mul [int left, int right] int [ = derive KIND_MUL, left, right ]
+# Div and mod return zero for a zero divisor. The overflowing quotient wraps
+# to the signed minimum, with a zero remainder.
+pub fn derive_div [int left, int right] int [ = derive KIND_DIV, left, right ]
+pub fn derive_mod [int left, int right] int [ = derive KIND_MOD, left, right ]
+pub fn derive_min [int left, int right] int [ = derive KIND_MIN, left, right ]
+pub fn derive_max [int left, int right] int [ = derive KIND_MAX, left, right ]
+
+# Comparisons produce an integer that can feed another derived expression.
+pub fn derive_eq [int left, int right] int [ = derive KIND_EQ, left, right ]
+pub fn derive_ne [int left, int right] int [ = derive KIND_NE, left, right ]
+pub fn derive_lt [int left, int right] int [ = derive KIND_LT, left, right ]
+pub fn derive_le [int left, int right] int [ = derive KIND_LE, left, right ]
+pub fn derive_gt [int left, int right] int [ = derive KIND_GT, left, right ]
+pub fn derive_ge [int left, int right] int [ = derive KIND_GE, left, right ]
+
+# Each dirty node is queued once. Processing earlier nodes first means a
+# shared dependent sees all of its updated inputs in one evaluation.
+fn enqueue [int slot] int [
+    if [nodes[slot].queued] [ = 0 ]
+    nodes[slot].queued = true
+    if [pending eq 0 or pending gt slot] [
+        nodes[slot].next_pending = pending
+        pending = slot
+        = 0
+    ]
+    int previous = pending
+    int next = nodes[previous].next_pending
+    while [next ne 0 and next lt slot] [
+        previous = next
+        next = nodes[previous].next_pending
+    ]
+    nodes[slot].next_pending = next
+    nodes[previous].next_pending = slot
+    = 0
+]
+
+fn invalidate_dependents [int slot] int [
+    int edge = nodes[slot].first_edge
+    while [edge ne 0] [
+        enqueue edges[edge].target
+        edge = edges[edge].next
+    ]
+    = 0
+]
+
+fn flush [] int [
+    while [pending ne 0] [
+        int slot = pending
+        pending = nodes[slot].next_pending
+        nodes[slot].queued = false
+        int value = evaluate nodes[slot].kind, nodes[slot].left, nodes[slot].right
+        if [nodes[slot].value ne value] [
+            nodes[slot].value = value
+            nodes[slot].revision = nodes[slot].revision add 1
+            invalidate_dependents slot
+        ]
+    ]
+    = 0
+]
+
+# Sources update immediately. Derived nodes flush once at the outermost end.
+pub fn begin_batch [] int [
+    batch_depth = batch_depth add 1
+    = batch_depth
+]
+
+pub fn end_batch [] int [
+    if [batch_depth eq 0] [ = 0 ]
+    batch_depth = batch_depth sub 1
+    if [batch_depth eq 0] [ flush [] ]
+    = batch_depth
+]
+
+# Setters report whether an observable value changed.
+pub fn set_int [int id, int value] bool [
+    int slot = slot_for id
+    if [slot eq 0] [ = false ]
+    if [nodes[slot].kind ne KIND_INT or nodes[slot].value eq value] [ = false ]
+    nodes[slot].value = value
+    nodes[slot].revision = nodes[slot].revision add 1
+    invalidate_dependents slot
+    if [batch_depth eq 0] [ flush [] ]
+    = true
+]
+
+pub fn set_text [int id, str value] bool [
+    int slot = slot_for id
+    if [slot eq 0] [ = false ]
+    if [nodes[slot].kind ne KIND_TEXT] [ = false ]
+    if [not value] [ value = '' ]
+    if [str.eq nodes[slot].content, value] [ = false ]
+    str copy = str.slice value, 0, [str.len value]
+    if [not copy] [ = false ]
+    sys.free nodes[slot].content
+    nodes[slot].content = copy
+    nodes[slot].revision = nodes[slot].revision add 1
+    = true
+]
